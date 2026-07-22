@@ -49,7 +49,10 @@ public partial class MotorAudio : AudioStreamPlayer
     public const float DefMasterDb = -8f;
 
     public int Variant { get; private set; } = DefaultVariant;
-    public string CurrentName => Variant == 0 ? "OFF" : $"{Variant}/{VariantCount} {Presets[Variant].Name}";
+    // Cached so the per-tick HUD read (_audio.CurrentName) doesn't re-run string interpolation each time.
+    private string _currentName = "";
+    public string CurrentName => _currentName;
+    private void RebuildName() => _currentName = Variant == 0 ? "OFF" : $"{Variant}/{VariantCount} {Presets[Variant].Name}";
 
     private const int Rate = 44100;
     private AudioStreamGeneratorPlayback _pb = null!;
@@ -66,6 +69,7 @@ public partial class MotorAudio : AudioStreamPlayer
 
     public override void _Ready()
     {
+        RebuildName();
         ProcessMode = ProcessModeEnum.Always;   // keep sounding while the game is paused (menu open)
 
         int bus = AudioServer.GetBusIndex("Motor");
@@ -90,7 +94,7 @@ public partial class MotorAudio : AudioStreamPlayer
         _pb = (AudioStreamGeneratorPlayback)GetStreamPlayback();
     }
 
-    public void SetVariant(int v) => Variant = Mathf.Clamp(v, 0, VariantCount);
+    public void SetVariant(int v) { Variant = Mathf.Clamp(v, 0, VariantCount); RebuildName(); }
     public void SetEffort(float e) => _effortTarget = Mathf.Clamp(e, 0f, 1f);
 
     // sound-menu audio tools
