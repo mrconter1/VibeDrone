@@ -22,6 +22,8 @@ param(
     [ValidateSet("race","free")] [string]$Mode = "race",
     [double]$Seconds = 15,
     [double]$Warmup  = 3,
+    [int]$Fps        = 0,      # cap the loop (0 = uncapped); a cap shows vsync-paced worst-case, not
+                              # the present-queue stalls a weak GPU hits when the CPU races ahead uncapped
     [switch]$CpuOnly,          # headless pass only
     [switch]$GpuOnly,          # windowed pass only
     [switch]$NoTear,           # windowed pass: use mailbox vsync (no tearing) instead of vsync-off.
@@ -61,6 +63,7 @@ function Invoke-Pass([bool]$Windowed) {
     $env:OPENDRONE_BENCH_SECONDS = $Seconds
     $env:OPENDRONE_BENCH_WARMUP  = $Warmup
     $env:OPENDRONE_BENCH_VSYNC   = if ($NoTear) { "mailbox" } else { "off" }
+    $env:OPENDRONE_BENCH_FPS     = $Fps
 
     $gargs = @('--path', $GodotDir)
     if (-not $Windowed) { $gargs = @('--headless') + $gargs }

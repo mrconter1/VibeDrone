@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -18,6 +19,8 @@ using Godot;
 //   OPENDRONE_BENCH_MODE=race|free    game mode (default race)
 //   OPENDRONE_BENCH_SECONDS=15        measured window length (seconds)
 //   OPENDRONE_BENCH_WARMUP=3          seconds skipped before measuring (JIT + scene warm-up)
+//   OPENDRONE_BENCH_FPS=0             cap the loop (0 = uncapped); a cap makes the frame distribution
+//                                     reflect vsync-paced play instead of uncapped present-queue stalls
 public sealed class Benchmark
 {
     public string LevelId { get; }
@@ -51,13 +54,22 @@ public sealed class Benchmark
     private readonly (double ms, double at, float alt)[] _worst3 = { (0, 0, 0), (0, 0, 0), (0, 0, 0) };
     private float _lastAlt;
 
+    // GC pressure over the run: how many collections per generation, and the managed allocation rate.
+    // The worst frames coincide with GC pauses, so this is the direct signal for the allocation hunt.
+    private int _gc0, _gc1, _gc2;
+    private long _allocStart;
+
     public Benchmark()
     {
         LevelId = Env("OPENDRONE_BENCH_LEVEL", "maelstrom");
         Race = Env("OPENDRONE_BENCH_MODE", "race") != "free";
         _windowSecs = EnvF("OPENDRONE_BENCH_SECONDS", 15.0);
         _warmupSecs = EnvF("OPENDRONE_BENCH_WARMUP", 3.0);
-        Engine.MaxFps = 0;   // uncapped: don't let a 60 fps cap hide throughput
+        // Uncapped by default (measure raw throughput). OPENDRONE_BENCH_FPS>0 caps the loop so the frame
+        // distribution reflects vsync-paced play instead of the uncapped present-queue stalls a weak GPU
+        // hits when the CPU races ahead. NOTE: under a cap the GPU idles between frames and its measured
+        // render time inflates from downclocking - read the frame distribution, not gpu_ms, in capped runs.
+        Engine.MaxFps = (int)EnvF("OPENDRONE_BENCH_FPS", 0);
         if (DisplayServer.GetName() != "headless")
         {
             // Accurate GPU timing needs vsync OFF: when vsync caps the frame, this iGPU downclocks during
@@ -114,7 +126,12 @@ public sealed class Benchmark
         _wall += delta;
         if (!_measuring)
         {
-            if (_wall >= _warmupSecs) { _measuring = true; _wall = 0; }
+            if (_wall >= _warmupSecs)
+            {
+                _measuring = true; _wall = 0;
+                _gc0 = GC.CollectionCount(0); _gc1 = GC.CollectionCount(1); _gc2 = GC.CollectionCount(2);
+                _allocStart = GC.GetTotalAllocatedBytes(false);
+            }
             return;
         }
         double ms = delta * 1000.0;
@@ -175,6 +192,11 @@ public sealed class Benchmark
             GD.Print($"  worst GPU/frame : {_gpuMsMax,7:0.000} ms");
         }
         else GD.Print("  (not measured - headless run. Drop --headless to include GPU cost.)");
+        int g0 = GC.CollectionCount(0) - _gc0, g1 = GC.CollectionCount(1) - _gc1, g2 = GC.CollectionCount(2) - _gc2;
+        double allocMb = (GC.GetTotalAllocatedBytes(false) - _allocStart) / 1048576.0;
+        GD.Print( "  --- GC over the run (spikes = collections) ---");
+        GD.Print($"  collections     : gen0 {g0}   gen1 {g1}   gen2 {g2}");
+        GD.Print($"  allocated       : {allocMb,7:0.0} MB   ({(_wall > 0 ? allocMb / _wall : 0),6:0.0} MB/s)");
         GD.Print("=========================================\n");
 
         // machine-readable line for the results store (Benchmark.ps1 -> bench/results.json -> report.html)
@@ -188,6 +210,8 @@ public sealed class Benchmark
             { "worst_ms", worstMs }, { "best_ms", bestMs }, { "fps_avg", Fps(avgMs) }, { "fps_p99", Fps(p99) },
             { "phys_us", physAvgUs }, { "phys_load_pct", physLoad }, { "proc_ms", procPer }, { "rest_ms", restPer },
             { "gpu_ms", gpuAvg }, { "gpu_worst_ms", _gpuMsMax }, { "gpu_measured", gpuMeasured },
+            { "gc0", g0 }, { "gc1", g1 }, { "gc2", g2 }, { "alloc_mb_s", _wall > 0 ? allocMb / _wall : 0 },
+            { "fps_cap", Engine.MaxFps },
         };
         var worst3 = new Godot.Collections.Array();
         foreach (var w in _worst3)
