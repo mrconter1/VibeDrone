@@ -73,6 +73,8 @@ $template = @'
     <div class="card"><h2>1% low FPS (from p99 frame) &mdash; higher is better</h2><div id="c_low"></div>
       <div class="legend"><span><span class="dot" style="background:var(--cpu)"></span>CPU</span><span><span class="dot" style="background:var(--gpu)"></span>GPU</span></div></div>
   </div>
+  <div class="card" style="margin-top:20px"><h2>3 slowest frames per run (ms) &mdash; lower is better</h2><div id="c_w3"></div>
+    <div class="legend"><span><span class="dot" style="background:#e0662a"></span>slowest</span><span><span class="dot" style="background:#c9a227"></span>2nd</span><span><span class="dot" style="background:#8a93a0"></span>3rd</span></div></div>
   <div class="card" style="margin-top:20px"><h2>Runs (newest first)</h2><div id="tbl"></div></div>
 </div>
 <script>
@@ -81,6 +83,12 @@ const CPU = getComputedStyle(document.documentElement).getPropertyValue('--cpu')
 const GPU = getComputedStyle(document.documentElement).getPropertyValue('--gpu').trim() || '#e0662a';
 const r2 = v => v==null ? null : Math.round(v*100)/100;
 const pick = (run,pass,f) => run[pass] && run[pass][f]!=null ? run[pass][f] : null;
+// the run's 3 slowest frames, "ms@altitude" each, from whichever pass recorded them
+function worst3str(d){
+  const w = (d.gpu && d.gpu.worst3) || (d.cpu && d.cpu.worst3);
+  if(!w || !w.length) return '-';
+  return w.map(x => `${r2(x.ms)}@${Math.round(x.alt)}m`).join(' / ');
+}
 
 // Committed runs render as filled dots on a solid line; uncommitted (dirty working-tree) runs render
 // as hollow rings on a dashed segment - so you can eyeball WIP against committed history without committing.
@@ -126,6 +134,9 @@ chart('c_ms',  labels, dirty, [{color:CPU,values:DATA.map(d=>pick(d,'cpu','avg_m
 chart('c_fps', labels, dirty, [{color:CPU,values:DATA.map(d=>pick(d,'cpu','fps_avg'))},{color:GPU,values:DATA.map(d=>pick(d,'gpu','fps_avg'))}], ' fps');
 chart('c_gpu', labels, dirty, [{color:GPU,values:DATA.map(d=>pick(d,'gpu','gpu_ms'))}], ' ms');
 chart('c_low', labels, dirty, [{color:CPU,values:DATA.map(d=>pick(d,'cpu','fps_p99'))},{color:GPU,values:DATA.map(d=>pick(d,'gpu','fps_p99'))}], ' fps');
+// the three slowest frames of each run (only runs recorded after the feature landed have this)
+const w3 = i => DATA.map(d => { const w=(d.gpu&&d.gpu.worst3)||(d.cpu&&d.cpu.worst3); return w&&w[i]&&w[i].ms>0?w[i].ms:null; });
+chart('c_w3', labels, dirty, [{color:'#e0662a',values:w3(0)},{color:'#c9a227',values:w3(1)},{color:'#8a93a0',values:w3(2)}], ' ms');
 
 const last = [...DATA].reverse().find(d=>d.gpu && d.gpu.adapter);
 document.getElementById('sub').innerHTML =
@@ -136,13 +147,13 @@ document.getElementById('sub').innerHTML =
 const tbl = document.getElementById('tbl');
 if(!DATA.length){ tbl.innerHTML='<div class="empty">Run <code>Benchmark.ps1</code> to record a run.</div>'; }
 else{
-  let h='<table><thead><tr><th>when</th><th>commit</th><th>subject</th><th>CPU ms</th><th>CPU fps</th><th>GPU ms</th><th>GPU fps</th><th>GPU render ms</th></tr></thead><tbody>';
+  let h='<table><thead><tr><th>when</th><th>commit</th><th>subject</th><th>CPU ms</th><th>CPU fps</th><th>GPU ms</th><th>GPU fps</th><th>GPU render ms</th><th>3 slowest (ms@alt)</th></tr></thead><tbody>';
   [...DATA].reverse().forEach(d=>{
     const when=(d.timestamp||'').replace('T',' ').replace('Z','').slice(0,16);
     h+=`<tr><td>${when}</td><td><code>${(d.commit||'?')+(d.dirty?'*':'')}</code></td><td class="subj" title="${(d.subject||'').replace(/"/g,'&quot;')}">${d.subject||''}</td>`+
        `<td>${r2(pick(d,'cpu','avg_ms'))??'-'}</td><td>${Math.round(pick(d,'cpu','fps_avg')||0)||'-'}</td>`+
        `<td>${r2(pick(d,'gpu','avg_ms'))??'-'}</td><td>${Math.round(pick(d,'gpu','fps_avg')||0)||'-'}</td>`+
-       `<td>${r2(pick(d,'gpu','gpu_ms'))??'-'}</td></tr>`;
+       `<td>${r2(pick(d,'gpu','gpu_ms'))??'-'}</td><td>${worst3str(d)}</td></tr>`;
   });
   tbl.innerHTML=h+'</tbody></table>';
 }

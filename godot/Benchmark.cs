@@ -46,6 +46,11 @@ public sealed class Benchmark
     private double _gpuMsTotal, _gpuMsMax;
     private long _gpuSamples;
 
+    // the 3 slowest frames over the whole run, each with WHEN (s into the window) + the drone's altitude
+    // at that moment - so we can see whether the worst hitches cluster low (grazing ground) or are one-offs
+    private readonly (double ms, double at, float alt)[] _worst3 = { (0, 0, 0), (0, 0, 0), (0, 0, 0) };
+    private float _lastAlt;
+
     public Benchmark()
     {
         LevelId = Env("OPENDRONE_BENCH_LEVEL", "maelstrom");
@@ -72,6 +77,7 @@ public sealed class Benchmark
     // time + current altitude) so a run stays repeatable for before/after comparisons.
     public Sticks Sticks(float altitude)
     {
+        _lastAlt = altitude;
         float t = _simClock;
         float targetY = 3f + 22f * (1f - Mathf.Cos(t * 0.48f));            // ~3 m (ground-skim) .. ~47 m, ~13 s period
         float throttle = Mathf.Clamp(0.5f + 0.05f * (targetY - altitude), 0f, 1f);
@@ -111,7 +117,14 @@ public sealed class Benchmark
             if (_wall >= _warmupSecs) { _measuring = true; _wall = 0; }
             return;
         }
-        _frameMs.Add(delta * 1000.0);
+        double ms = delta * 1000.0;
+        _frameMs.Add(ms);
+        if (ms > _worst3[2].ms)   // beats the smallest of the current top 3 -> insert + keep descending
+        {
+            _worst3[2] = (ms, _wall, _lastAlt);
+            for (int i = 2; i > 0 && _worst3[i].ms > _worst3[i - 1].ms; i--)
+                (_worst3[i - 1], _worst3[i]) = (_worst3[i], _worst3[i - 1]);
+        }
         double gpu = RenderingServer.ViewportGetMeasuredRenderTimeGpu(tree.Root.GetViewportRid());
         if (gpu > 0) { _gpuMsTotal += gpu; _gpuSamples++; if (gpu > _gpuMsMax) _gpuMsMax = gpu; }
         if (_wall >= _windowSecs) { Report(); Done = true; tree.Quit(); }
@@ -138,8 +151,10 @@ public sealed class Benchmark
         GD.Print($"  median (p50)    : {p50,7:0.000} ms   ->  {Fps(p50),6:0} fps");
         GD.Print($"  p95             : {p95,7:0.000} ms   ->  {Fps(p95),6:0} fps");
         GD.Print($"  p99  (1% low)   : {p99,7:0.000} ms   ->  {Fps(p99),6:0} fps");
-        GD.Print($"  worst frame     : {worstMs,7:0.000} ms   ->  {Fps(worstMs),6:0} fps");
         GD.Print($"  best frame      : {bestMs,7:0.000} ms   ->  {Fps(bestMs),6:0} fps");
+        GD.Print( "  --- 3 slowest frames (whole run: ms @ time / altitude) ---");
+        foreach (var w in _worst3)
+            GD.Print($"  {w.ms,7:0.000} ms   @ {w.at,4:0.0}s   {w.alt,5:0.0} m alt");
         GD.Print( "  --- flight-model physics (250 Hz) ---");
         GD.Print($"  avg tick        : {physAvgUs,7:0.0} us/tick");
         GD.Print($"  worst tick      : {_physMsMax * 1000.0,7:0.0} us");
@@ -174,6 +189,10 @@ public sealed class Benchmark
             { "phys_us", physAvgUs }, { "phys_load_pct", physLoad }, { "proc_ms", procPer }, { "rest_ms", restPer },
             { "gpu_ms", gpuAvg }, { "gpu_worst_ms", _gpuMsMax }, { "gpu_measured", gpuMeasured },
         };
+        var worst3 = new Godot.Collections.Array();
+        foreach (var w in _worst3)
+            worst3.Add(new Godot.Collections.Dictionary { { "ms", w.ms }, { "at", w.at }, { "alt", w.alt } });
+        rec["worst3"] = worst3;
         GD.Print("[BENCH_JSON] " + Json.Stringify(rec));
     }
 
