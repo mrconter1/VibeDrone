@@ -156,15 +156,10 @@ public partial class Arena : Node3D
         };
         AddChild(_sun);
 
-        // procedural sky -> real horizon + sky-based ambient
-        var sky = new Sky { SkyMaterial = new ProceduralSkyMaterial
-        {
-            SkyTopColor = new Color(0.30f, 0.55f, 0.90f),
-            SkyHorizonColor = new Color(0.70f, 0.80f, 0.92f),
-            GroundHorizonColor = new Color(0.70f, 0.80f, 0.92f),
-            GroundBottomColor = new Color(0.20f, 0.23f, 0.28f),
-            SunAngleMax = 30f,
-        } };
+        // Cheap 3-colour gradient sky (custom sky shader) instead of ProceduralSkyMaterial: the procedural
+        // sky's per-pixel sun-disk + horizon math costs ~0.7 ms/frame on the 740M for what is, here, just a
+        // blue gradient. This looks the same and is a fraction of the cost. Still feeds sky-based ambient.
+        var sky = new Sky { SkyMaterial = new ShaderMaterial { Shader = new Shader { Code = SkyShaderCode } } };
         _env = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
@@ -297,6 +292,19 @@ void fragment() {
     // + light-cluster work on it (Forward+'s dominant per-fragment cost) - the flat grid never needed
     // dynamic lighting. Colours are pre-brightened slightly to match the previously-lit look. Lines also
     // fade out with distance, which cuts far-horizon shimmer at grazing (low) angles.
+    // A flat, per-pixel-cheap gradient sky: horizon -> top above, horizon -> dark below. No sun disk,
+    // no scattering - a fraction of ProceduralSkyMaterial's cost, visually the same for this blue sky.
+    private const string SkyShaderCode = @"
+shader_type sky;
+void sky() {
+    float y = clamp(EYEDIR.y, -1.0, 1.0);
+    vec3 top     = vec3(0.30, 0.55, 0.90);
+    vec3 horizon = vec3(0.70, 0.80, 0.92);
+    vec3 bottom  = vec3(0.20, 0.23, 0.28);
+    COLOR = (y > 0.0) ? mix(horizon, top, sqrt(y)) : mix(horizon, bottom, sqrt(-y));
+}
+";
+
     private const string GridShaderCode = @"
 shader_type spatial;
 render_mode unshaded, cull_disabled;
