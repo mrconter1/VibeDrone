@@ -23,6 +23,7 @@ public static class Config
     // heavy scene effects (Settings > Graphics) - default OFF = lowest / best performance on weak GPUs
     public static bool Glow = false;             // bloom post-process (full-screen multi-pass blur; costly)
     public static bool Shadows = false;          // directional sun shadow (cheap single-split when on)
+    public static float RenderScale = 1.0f;      // 3D render-resolution scale; <1 renders smaller + FSR-upscales (big GPU save)
 
     // race mode - auto-reset when the pilot stops flying (Settings > Race Mode)
     public static bool AutoReset = true;         // reset to the start line after a spell of no input
@@ -60,6 +61,7 @@ public static class Config
         if (d.ContainsKey("menu_ssaa"))   MenuSsaa = d["menu_ssaa"].AsBool();
         if (d.ContainsKey("glow"))        Glow = d["glow"].AsBool();
         if (d.ContainsKey("shadows"))     Shadows = d["shadows"].AsBool();
+        if (d.ContainsKey("render_scale")) RenderScale = Mathf.Clamp(d["render_scale"].AsSingle(), 0.5f, 1.0f);
         if (d.ContainsKey("auto_reset"))  AutoReset = d["auto_reset"].AsBool();
         if (d.ContainsKey("auto_reset_s")) AutoResetSeconds = Mathf.Clamp(d["auto_reset_s"].AsSingle(), 0.5f, 10f);
         if (d.ContainsKey("cam_tilt"))    CameraTilt = Mathf.Clamp(d["cam_tilt"].AsSingle(), 0f, 60f);
@@ -83,7 +85,7 @@ public static class Config
         { "blur_type", BlurType }, { "blur_radius", BlurRadius }, { "blur_iters", BlurIterations },
         { "blur_tint", BlurTint }, { "blur_vig", BlurVignette },
         { "msaa", Msaa }, { "fxaa", Fxaa }, { "menu_ssaa", MenuSsaa },
-        { "glow", Glow }, { "shadows", Shadows },
+        { "glow", Glow }, { "shadows", Shadows }, { "render_scale", RenderScale },
         { "auto_reset", AutoReset }, { "auto_reset_s", AutoResetSeconds }, { "cam_tilt", CameraTilt },
         { "window_maximized", WindowMaximized }, { "window_screen", WindowScreen },
         { "player_name", PlayerName },

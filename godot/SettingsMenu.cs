@@ -236,6 +236,14 @@ public partial class SettingsMenu : MenuScreen
             "Supersample the 3D behind menus only - kills the slow-orbit shimmer. No cost during gameplay.");
         v.AddChild(_ssaa);
 
+        v.AddChild(Row("Render scale", out Label rsReadout));
+        var rs = Tip(Slider(0.5, 1.0, 0.05, Ctrl.RenderScale),
+            "Render the 3D below native resolution and FSR-upscale. Lower = big GPU saving on weak GPUs for a\n"
+            + "slightly softer image; 1.0 = native. Applies when you return to flying.");
+        rs.ValueChanged += val => { Ctrl.ApplyRenderScale((float)val); rsReadout.Text = $"{val * 100:0}%"; };
+        rsReadout.Text = $"{Ctrl.RenderScale * 100:0}%";
+        v.AddChild(rs);
+
         v.AddChild(new HSeparator());
         _debug = Tip(UiTheme.MenuItem(DebugLabel(), () => { Ctrl.SetShowDebug(!Ctrl.ShowDebug); _debug.Text = DebugLabel(); }, 440f),
             "Show the on-screen debug overlay (frame stats, flight-model values). No performance effect.");

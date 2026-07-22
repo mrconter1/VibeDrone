@@ -124,7 +124,18 @@ public sealed class ScreenCoordinator
     // thin-edge shimmer the slow orbit reveals, with no temporal artefacts, on the D3D12 backend.
     private void ApplyMenuSsaa(bool menu)
     {
-        _vp.Scaling3DMode = Viewport.Scaling3DModeEnum.Bilinear;
-        _vp.Scaling3DScale = menu && Config.MenuSsaa ? 1.5f : 1.0f;
+        if (menu && Config.MenuSsaa)
+        {
+            _vp.Scaling3DMode = Viewport.Scaling3DModeEnum.Bilinear;   // supersample the 3D behind menus (>1)
+            _vp.Scaling3DScale = 1.5f;
+        }
+        else
+        {
+            // gameplay: optionally render below native and upscale for a big GPU saving on weak GPUs. FSR
+            // upscales more cleanly than bilinear below 1.0; at 1.0 it's an effective native passthrough.
+            _vp.Scaling3DScale = Config.RenderScale;
+            _vp.Scaling3DMode = Config.RenderScale < 0.999f
+                ? Viewport.Scaling3DModeEnum.Fsr : Viewport.Scaling3DModeEnum.Bilinear;
+        }
     }
 }

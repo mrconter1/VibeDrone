@@ -1128,6 +1128,9 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     public void ApplyGlow(bool on) { Config.Glow = on; Config.Save(); _arena.SetGlow(on); }
     public void ApplyShadows(bool on) { Config.Shadows = on; Config.Save(); _arena.SetShadows(on); }
 
+    public float RenderScale => Config.RenderScale;
+    public void ApplyRenderScale(float s) { Config.RenderScale = Mathf.Clamp(s, 0.5f, 1.0f); Config.Save(); _coord.RefreshSsaa(); }
+
     // --- drone FPV camera uptilt (Settings > Drone) ---
     public float CameraTilt => Config.CameraTilt;
 
