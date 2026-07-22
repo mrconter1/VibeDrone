@@ -724,6 +724,8 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     private bool _fireArmed;                           // require the trigger seen released once before the first
                                                        // shot, so a switch resting in its fire detent can't
                                                        // auto-fire at spawn (shooting starts at zero)
+    private int _firePad = -1;                         // cached first-joypad id for the fire trigger, refreshed
+    private int _firePadPoll;                          // occasionally so we don't alloc a Godot array every frame
 
     // Fire balls out of the nose while a trigger is held: the gamepad axis-7 switch at its -1 detent,
     // or the foot pedal (which the OS sees as the "1" key). Auto-repeats on a cooldown while held,
@@ -734,8 +736,12 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         _fireCooldown -= delta;
 
         bool held = Input.IsKeyPressed(Key.Key1);
-        Godot.Collections.Array<int> pads = Input.GetConnectedJoypads();
-        if (pads.Count > 0 && Input.GetJoyAxis(pads[0], (JoyAxis)7) < -0.5f) held = true;
+        if (_firePadPoll++ % 15 == 0)   // refresh joypad presence ~every 15 frames instead of allocating an array every frame
+        {
+            Godot.Collections.Array<int> pads = Input.GetConnectedJoypads();
+            _firePad = pads.Count > 0 ? pads[0] : -1;
+        }
+        if (_firePad >= 0 && Input.GetJoyAxis(_firePad, (JoyAxis)7) < -0.5f) held = true;
 
         if (!held) _fireArmed = true;   // trigger released at least once -> firing is now allowed
 
