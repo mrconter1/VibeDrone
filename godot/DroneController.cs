@@ -619,13 +619,25 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         if (devLevel.Length > 0 && devLevel != "MAIN")   // reload into a level
         {
             SetLevelIndex(LevelStore.IndexOf(devLevel));
+            PrewarmShaders();
             _coord.ResumeGame();
         }
         else                                             // fresh boot, or reload to the title screen
         {
             SetLevelIndex(0);
+            PrewarmShaders();
             _coord.OpenMain();   // the engine boot splash (boot.png) covers load; straight to the title
         }
+    }
+
+    // Compile the gameplay scene's render pipelines NOW - behind the boot splash - instead of on the first
+    // gameplay frame, where D3D12's first-use PSO compilation shows up as a hitch when you Start a level.
+    // Renders the drone-camera view (ground / sky / gates / drone) a few times synchronously. No-op headless.
+    private void PrewarmShaders()
+    {
+        if (DisplayServer.GetName() == "headless") return;
+        _cam.MakeCurrent();
+        for (int i = 0; i < 4; i++) RenderingServer.ForceDraw();
     }
 
     public override void _Input(InputEvent ev)
