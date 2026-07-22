@@ -65,16 +65,19 @@ public sealed class Benchmark
         }
     }
 
-    // A lively, deterministic autopilot: weaving roll + yaw with a pitch bob and a slow throttle swell,
-    // so the run exercises turning, climbing and gate bounces instead of a static hover. Deterministic
-    // (function of sim time only) so a run is repeatable for before/after optimization comparisons.
-    public Sticks Sticks()
+    // A lively, deterministic autopilot: weaving roll + yaw with a pitch bob, plus a SWEPT target
+    // altitude so each run samples both the expensive low view (skimming the grazing grid ground - the
+    // laggiest case) and high cruising. Throttle is a simple proportional track toward the target; the
+    // exact hover point doesn't matter because the sweep keeps it moving. Deterministic (function of sim
+    // time + current altitude) so a run stays repeatable for before/after comparisons.
+    public Sticks Sticks(float altitude)
     {
         float t = _simClock;
-        float roll = 0.55f * Mathf.Sin(t * 0.90f);
+        float targetY = 3f + 22f * (1f - Mathf.Cos(t * 0.48f));            // ~3 m (ground-skim) .. ~47 m, ~13 s period
+        float throttle = Mathf.Clamp(0.5f + 0.05f * (targetY - altitude), 0f, 1f);
+        float roll = 0.45f * Mathf.Sin(t * 0.90f);
         float yaw = 0.40f * Mathf.Sin(t * 0.47f + 1.0f);
-        float pitch = 0.20f * Mathf.Sin(t * 1.70f);
-        float throttle = 0.60f + 0.10f * Mathf.Sin(t * 0.25f);
+        float pitch = 0.18f * Mathf.Sin(t * 1.70f);
         return new Sticks(roll, pitch, yaw, throttle);
     }
 

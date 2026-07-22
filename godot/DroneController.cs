@@ -812,7 +812,7 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     private void PhysicsStep(double delta)
     {
         if (Net.I.Active && Net.I.MatchStarted) BroadcastState();
-        Sticks s = _bench != null ? _bench.Sticks() : _input.Sample(delta);
+        Sticks s = _bench != null ? _bench.Sticks(_fm.Pos.Y) : _input.Sample(delta);
         if (_mode != GameMode.Race)                       // free fly / battle: just fly, no clock/resets
         {
             StepFlight(delta, s);
