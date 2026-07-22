@@ -31,6 +31,9 @@ public static class LevelStore
         })),
         new("serpentine", "Serpentine", () => TrackBuilder.Generated(seed: 1337, gateCount: 10)),
         new("maelstrom", "Maelstrom", () => TrackBuilder.Generated(seed: 8675309, gateCount: 12, radius: 72f, heightAmp: 9f)),
+        new("infinity", "Infinity", () => TrackBuilder.FigureEight()),      // figure-eight, over/under crossover
+        new("corkscrew", "Corkscrew", () => TrackBuilder.Corkscrew()),      // stacked spiral: climb lap + dive lap
+        new("sidewinder", "Sidewinder", () => TrackBuilder.Slalom()),       // weaving stadium slalom
     };
 
     private static readonly HashSet<string> BuiltInIds = new(BuiltIns.Select(d => d.Id));

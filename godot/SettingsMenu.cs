@@ -9,6 +9,7 @@ public partial class SettingsMenu : MenuScreen
     private MotorAudio _audio = null!;
     private SoundMenu _sound = null!;
     private Button _debug = null!, _msaa = null!, _fxaa = null!, _ssaa = null!, _autoReset = null!;
+    private Button _glow = null!, _shadows = null!;
 
     private readonly List<Button> _tabBtns = new();
     private readonly List<Control> _tabPanels = new();
@@ -30,6 +31,8 @@ public partial class SettingsMenu : MenuScreen
     protected override void OnShow()
     {
         _debug.Text = DebugLabel();
+        _glow.Text = GlowLabel();
+        _shadows.Text = ShadowsLabel();
         if (_editing) ExitEdit();
         Callable.From(EqualizeTabHeights).CallDeferred();   // after layout, once font metrics are known
         ShowTab(_active);
@@ -202,26 +205,40 @@ public partial class SettingsMenu : MenuScreen
         v.AddThemeConstantOverride("separation", 10);
 
         v.AddChild(Row("UI size", out Label uiReadout));
-        var uiScale = Slider(0.8, 1.5, 0.05, Ctrl.UiScale);
+        var uiScale = Tip(Slider(0.8, 1.5, 0.05, Ctrl.UiScale), "Scale the whole interface (fonts + panels). Purely visual - no effect on frame rate.");
         uiScale.ValueChanged += val => { Ctrl.ApplyUiScale((float)val); uiReadout.Text = $"{val:0.00}×"; };
         uiReadout.Text = $"{Ctrl.UiScale:0.00}×";
         v.AddChild(uiScale);
 
         v.AddChild(UiTheme.Body("Master volume", UiTheme.TextDim, 15));
-        var vol = Slider(-40, 0, 1, MotorAudio.DefMasterDb);
+        var vol = Tip(Slider(-40, 0, 1, MotorAudio.DefMasterDb), "Master output volume for the procedural motor audio.");
         vol.ValueChanged += val => _audio.SetMasterDb((float)val);
         v.AddChild(vol);
 
         v.AddChild(new HSeparator());
-        _msaa = UiTheme.MenuItem(MsaaLabel(), CycleMsaa, 440f);
+        _glow = Tip(UiTheme.MenuItem(GlowLabel(), ToggleGlow, 440f),
+            "Glow / bloom around bright trails and the ghost drone. Pretty, but a full-screen blur and the\n"
+            + "single most expensive effect on low-end GPUs (~+80% FPS with it OFF here). Default: OFF.");
+        v.AddChild(_glow);
+        _shadows = Tip(UiTheme.MenuItem(ShadowsLabel(), ToggleShadows, 440f),
+            "Sun shadow cast on the ground - a genuine altitude cue when flying. Uses a cheap single split,\n"
+            + "but still costs GPU time on weak hardware. Default: OFF.");
+        v.AddChild(_shadows);
+
+        v.AddChild(new HSeparator());
+        _msaa = Tip(UiTheme.MenuItem(MsaaLabel(), CycleMsaa, 440f),
+            "Multisample anti-aliasing - smooths jagged 3D edges. Higher = cleaner but heavier on the GPU.");
         v.AddChild(_msaa);
-        _fxaa = UiTheme.MenuItem(FxaaLabel(), ToggleFxaa, 440f);
+        _fxaa = Tip(UiTheme.MenuItem(FxaaLabel(), ToggleFxaa, 440f),
+            "Fast post-process smoothing. Cheap; softens shader/edge aliasing (e.g. the grid shimmer).");
         v.AddChild(_fxaa);
-        _ssaa = UiTheme.MenuItem(SsaaLabel(), ToggleSsaa, 440f);
+        _ssaa = Tip(UiTheme.MenuItem(SsaaLabel(), ToggleSsaa, 440f),
+            "Supersample the 3D behind menus only - kills the slow-orbit shimmer. No cost during gameplay.");
         v.AddChild(_ssaa);
 
         v.AddChild(new HSeparator());
-        _debug = UiTheme.MenuItem(DebugLabel(), () => { Ctrl.SetShowDebug(!Ctrl.ShowDebug); _debug.Text = DebugLabel(); }, 440f);
+        _debug = Tip(UiTheme.MenuItem(DebugLabel(), () => { Ctrl.SetShowDebug(!Ctrl.ShowDebug); _debug.Text = DebugLabel(); }, 440f),
+            "Show the on-screen debug overlay (frame stats, flight-model values). No performance effect.");
         v.AddChild(_debug);
         v.AddChild(UiTheme.MenuItem("Advanced sound test", () => { Ctrl.MenuBack(); _sound.SetOpen(true); }, 440f));
         return v;
@@ -236,11 +253,12 @@ public partial class SettingsMenu : MenuScreen
         v.AddChild(UiTheme.Body("Auto-reset the run to the start line when you stop flying "
             + "(e.g. after a crash). Only in Race mode.", UiTheme.TextDim, 14));
 
-        _autoReset = UiTheme.MenuItem(AutoResetLabel(), ToggleAutoReset, 440f);
+        _autoReset = Tip(UiTheme.MenuItem(AutoResetLabel(), ToggleAutoReset, 440f),
+            "Automatically respawn at the start line after you stop giving input (e.g. after a crash). Race mode only.");
         v.AddChild(_autoReset);
 
         v.AddChild(Row("Reset after", out Label secReadout));
-        var sec = Slider(0.5, 5.0, 0.5, Config.AutoResetSeconds);
+        var sec = Tip(Slider(0.5, 5.0, 0.5, Config.AutoResetSeconds), "How long with no stick input before the auto-reset fires.");
         sec.ValueChanged += val => { Config.AutoResetSeconds = (float)val; Config.Save(); secReadout.Text = $"{val:0.0} s"; };
         secReadout.Text = $"{Config.AutoResetSeconds:0.0} s";
         v.AddChild(sec);
@@ -257,7 +275,7 @@ public partial class SettingsMenu : MenuScreen
             + "suits faster, more forward flying.", UiTheme.TextDim, 14));
 
         v.AddChild(Row("Camera angle", out Label tiltReadout));
-        var tilt = Slider(0, 50, 1, Ctrl.CameraTilt);
+        var tilt = Tip(Slider(0, 50, 1, Ctrl.CameraTilt), "FPV camera uptilt in degrees - how far the nose camera looks up. More tilt suits faster forward flight.");
         tilt.ValueChanged += val => { Ctrl.ApplyCameraTilt((float)val); tiltReadout.Text = $"{val:0}°"; };
         tiltReadout.Text = $"{Ctrl.CameraTilt:0}°";
         v.AddChild(tilt);
@@ -292,11 +310,19 @@ public partial class SettingsMenu : MenuScreen
         _ssaa.Text = SsaaLabel();
     }
 
+    private void ToggleGlow() { Ctrl.ApplyGlow(!Ctrl.GlowOn); _glow.Text = GlowLabel(); }
+    private void ToggleShadows() { Ctrl.ApplyShadows(!Ctrl.ShadowsOn); _shadows.Text = ShadowsLabel(); }
+
+    private string GlowLabel() => "Glow / bloom:   " + (Ctrl.GlowOn ? "ON" : "OFF");
+    private string ShadowsLabel() => "Ground shadows:   " + (Ctrl.ShadowsOn ? "ON" : "OFF");
     private string DebugLabel() => "HUD debug overlay:   " + (Ctrl.ShowDebug ? "ON" : "OFF");
     private string MsaaLabel() => "Anti-aliasing (MSAA):   " + (Config.Msaa == 0 ? "OFF" : $"{Config.Msaa}×");
     private string FxaaLabel() => "Smoothing (FXAA):   " + (Config.Fxaa ? "ON" : "OFF");
     private string SsaaLabel() => "Menu supersampling:   " + (Config.MenuSsaa ? "ON" : "OFF");
     private string AutoResetLabel() => "Auto-reset:   " + (Config.AutoReset ? "ON" : "OFF");
+
+    // Attach hover help to any control; returns it so it can be inlined at the add site.
+    private static T Tip<T>(T c, string tip) where T : Control { c.TooltipText = tip; return c; }
 
     private static HBoxContainer Row(string name, out Label readout)
     {

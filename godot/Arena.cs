@@ -11,6 +11,8 @@ public partial class Arena : Node3D
     private readonly List<PropNode> _props = new();
     private Level _level = null!;
     private ShaderMaterial _groundMat = null!;
+    private DirectionalLight3D _sun = null!;         // kept so Settings can toggle its shadow live
+    private Godot.Environment _env = null!;          // kept so Settings can toggle glow live
 
     public Level CurrentLevel => _level;
     public string LevelName => _level?.Name ?? "";
@@ -134,15 +136,25 @@ public partial class Arena : Node3D
         return true;
     }
 
+    // Settings toggles (applied live to the already-built world; also read from Config at build time).
+    public void SetGlow(bool on) { if (_env != null) _env.GlowEnabled = on; }
+    public void SetShadows(bool on) { if (_sun != null) _sun.ShadowEnabled = on; }
+
     private void BuildWorld()
     {
-        // sun with shadows
-        AddChild(new DirectionalLight3D
+        // sun; its shadow is a Settings toggle (Config.Shadows, default off = fastest)
+        _sun = new DirectionalLight3D
         {
             RotationDegrees = new Vector3(-50, -50, 0),
-            ShadowEnabled = true,
+            ShadowEnabled = Config.Shadows,
+            // Cheap shadows for low-end GPUs: a single orthogonal split over a short distance instead of
+            // the default 4-split PSSM (4 shadow renders -> 1). Keeps the ground shadow (a real altitude
+            // cue when flying) at a fraction of the GPU cost.
+            DirectionalShadowMode = DirectionalLight3D.ShadowMode.Orthogonal,
+            DirectionalShadowMaxDistance = 60f,
             LightEnergy = 1.1f,
-        });
+        };
+        AddChild(_sun);
 
         // procedural sky -> real horizon + sky-based ambient
         var sky = new Sky { SkyMaterial = new ProceduralSkyMaterial
@@ -153,26 +165,25 @@ public partial class Arena : Node3D
             GroundBottomColor = new Color(0.20f, 0.23f, 0.28f),
             SunAngleMax = 30f,
         } };
-        AddChild(new WorldEnvironment
+        _env = new Godot.Environment
         {
-            Environment = new Godot.Environment
-            {
-                BackgroundMode = Godot.Environment.BGMode.Sky,
-                Sky = sky,
-                AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-                AmbientLightEnergy = 0.6f,
-                TonemapMode = Godot.Environment.ToneMapper.Aces,
-                // SSAO off: costly on an integrated GPU and adds nothing on a flat grid scene
-                SsaoEnabled = false,
-                // glow back on but with a high HDR threshold, so only the very bright ghost/trail
-                // (emission energy ~4) bloom - the gates (energy ~1) stay crisp, not washed yellow
-                GlowEnabled = true,
-                GlowHdrThreshold = 1.5f,
-                GlowIntensity = 0.9f,
-                GlowStrength = 1.1f,
-                GlowBloom = 0.05f,
-            },
-        });
+            BackgroundMode = Godot.Environment.BGMode.Sky,
+            Sky = sky,
+            AmbientLightSource = Godot.Environment.AmbientSource.Sky,
+            AmbientLightEnergy = 0.6f,
+            TonemapMode = Godot.Environment.ToneMapper.Aces,
+            // SSAO off: costly on an integrated GPU and adds nothing on a flat grid scene
+            SsaoEnabled = false,
+            // Glow is a Settings toggle (Config.Glow, default off). The bloom post-process is a full-screen
+            // multi-pass blur - the single most expensive effect on a low-end iGPU (~3 ms/frame here) for
+            // pure eye-candy. Off is the biggest GPU win; the trail/ghost still read fine.
+            GlowEnabled = Config.Glow,
+            GlowHdrThreshold = 1.5f,
+            GlowIntensity = 0.9f,
+            GlowStrength = 1.1f,
+            GlowBloom = 0.05f,
+        };
+        AddChild(new WorldEnvironment { Environment = _env });
 
         // crisp anti-aliased grid ground via shader (great motion/altitude reference)
         var ground = new MeshInstance3D { Mesh = new PlaneMesh { Size = new Vector2(1000, 1000) } };

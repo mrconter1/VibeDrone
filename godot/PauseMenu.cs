@@ -13,11 +13,22 @@ public partial class PauseMenu : MenuScreen
     private Segmented _mode = null!;
     private PanelContainer _card = null!;
     private Label _context = null!;
+    private MenuRow _restart = null!, _levels = null!, _watch = null!, _mainMenu = null!, _leaveMatch = null!;
 
     protected override void OnShow()
     {
+        // In a networked match the single-player verbs (restart/mode/levels/watch/main-menu) don't
+        // apply - swap them for a single "Leave match" that tears down the connection.
+        bool net = Ctrl.IsNetworked;
+        _restart.Visible = !net;
+        _mode.Visible = !net;
+        _levels.Visible = !net;
+        _watch.Visible = !net;
+        _mainMenu.Visible = !net;
+        _leaveMatch.Visible = net;
+
         _context.Text = ContextLine();
-        _mode.SetIndex(Array.IndexOf(ModeOptions, Ctrl.GameModeName));
+        if (!net) _mode.SetIndex(Array.IndexOf(ModeOptions, Ctrl.GameModeName));
         _first.CallDeferred(Control.MethodName.GrabFocus);
         FadeIn();
     }
@@ -62,19 +73,25 @@ public partial class PauseMenu : MenuScreen
         v.AddChild(Ui.SectionRow("Play"));
         _first = Row("play", "Resume", () => Ctrl.ResumeGame());
         v.AddChild(_first);
-        v.AddChild(Row("restart", "Restart", () => Ctrl.RestartRace()));
+        _restart = Row("restart", "Restart", () => Ctrl.RestartRace());
+        v.AddChild(_restart);
         _mode = new Segmented("mode", "Mode", ModeOptions,
             Array.IndexOf(ModeOptions, Ctrl.GameModeName), ApplyMode, RowWidth);
         v.AddChild(_mode);
 
         v.AddChild(Ui.SectionRow("Options"));
-        v.AddChild(Row("levels", "Levels", () => Ctrl.OpenLevels(fromPause: true)));
-        v.AddChild(Row("watch", "Watch best lap", () => Ctrl.WatchBest(Ctrl.LevelIndex)));
+        _levels = Row("levels", "Levels", () => Ctrl.OpenLevels(fromPause: true));
+        v.AddChild(_levels);
+        _watch = Row("watch", "Watch best lap", () => Ctrl.WatchBest(Ctrl.LevelIndex));
+        v.AddChild(_watch);
         v.AddChild(Row("settings", "Settings", () => Ctrl.OpenSettings(fromPause: true)));
         v.AddChild(Row("controls", "Controls", () => Ctrl.OpenHelp()));
 
         v.AddChild(Ui.SectionRow("Leave"));
-        v.AddChild(Row("home", "Main menu", () => Ctrl.OpenMain()));
+        _mainMenu = Row("home", "Main menu", () => Ctrl.OpenMain());
+        v.AddChild(_mainMenu);
+        _leaveMatch = Row("home", "Leave match", () => Ctrl.LeaveMatch());
+        v.AddChild(_leaveMatch);
         v.AddChild(Row("exit", "Exit game", () => GetTree().Quit()));
 
         v.AddChild(Ui.Divider(UiTheme.S3));

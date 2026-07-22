@@ -1,0 +1,183 @@
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using Godot;
+
+// Automated performance benchmark. Flies a fixed, deterministic scripted flight around a level and
+// reports the CPU-side cost: achievable frame rate (frame-time distribution) and flight-model
+// physics-tick time. Enabled by OPENDRONE_BENCH=1; the run self-quits when the window elapses.
+//
+// IMPORTANT: under --headless Godot uses the dummy renderer, so this measures SIMULATION + SCRIPT +
+// scene-tree cost only. It does NOT measure GPU shading / draw-call cost. If the headless frame rate
+// is high yet the game still lags on-screen, the bottleneck is the GPU/render path, which needs a
+// windowed profile (run the same benchmark WITHOUT --headless to include it).
+//
+// Env knobs:
+//   OPENDRONE_BENCH=1                 enable
+//   OPENDRONE_BENCH_LEVEL=maelstrom   built-in level id to fly
+//   OPENDRONE_BENCH_MODE=race|free    game mode (default race)
+//   OPENDRONE_BENCH_SECONDS=15        measured window length (seconds)
+//   OPENDRONE_BENCH_WARMUP=3          seconds skipped before measuring (JIT + scene warm-up)
+public sealed class Benchmark
+{
+    public string LevelId { get; }
+    public bool Race { get; }
+    public bool Done { get; private set; }
+
+    private readonly double _warmupSecs;
+    private readonly double _windowSecs;
+
+    private double _wall;                 // wall seconds since the first frame (resets when measuring starts)
+    private bool _measuring;
+    private float _simClock;              // advances per physics tick; drives the scripted sticks
+
+    private readonly List<double> _frameMs = new(256_000);
+    private readonly Stopwatch _phys = new();
+    private double _physMsTotal, _physMsMax;
+    private long _physTicks;
+
+    // coarse buckets to localize the per-frame cost: the game's own _Process logic vs. "everything
+    // else" in a frame (other nodes' _Process + engine idle step + the dummy/real render walk)
+    private readonly Stopwatch _proc = new();
+    private double _procMsTotal;
+
+    // GPU render time of the main viewport (windowed runs only; ~0 under the headless dummy renderer)
+    private bool _rtInit;
+    private double _gpuMsTotal, _gpuMsMax;
+    private long _gpuSamples;
+
+    public Benchmark()
+    {
+        LevelId = Env("OPENDRONE_BENCH_LEVEL", "maelstrom");
+        Race = Env("OPENDRONE_BENCH_MODE", "race") != "free";
+        _windowSecs = EnvF("OPENDRONE_BENCH_SECONDS", 15.0);
+        _warmupSecs = EnvF("OPENDRONE_BENCH_WARMUP", 3.0);
+        Engine.MaxFps = 0;   // uncapped: don't let a 60 fps cap hide throughput
+        if (DisplayServer.GetName() != "headless")
+        {
+            // Accurate GPU timing needs vsync OFF: when vsync caps the frame, this iGPU downclocks during
+            // the idle wait and each render measures ~2x longer - a power-management artifact, not real cost.
+            // Off = full clock = true cost, but the window tears (harmless for a measurement tool; normal
+            // gameplay keeps vsync, so it never tears). OPENDRONE_BENCH_VSYNC=mailbox trades accuracy for a
+            // tear-free window when you just want to watch.
+            bool mailbox = Env("OPENDRONE_BENCH_VSYNC", "off") == "mailbox";
+            DisplayServer.WindowSetVsyncMode(mailbox ? DisplayServer.VSyncMode.Mailbox : DisplayServer.VSyncMode.Disabled);
+        }
+    }
+
+    // A lively, deterministic autopilot: weaving roll + yaw with a pitch bob and a slow throttle swell,
+    // so the run exercises turning, climbing and gate bounces instead of a static hover. Deterministic
+    // (function of sim time only) so a run is repeatable for before/after optimization comparisons.
+    public Sticks Sticks()
+    {
+        float t = _simClock;
+        float roll = 0.55f * Mathf.Sin(t * 0.90f);
+        float yaw = 0.40f * Mathf.Sin(t * 0.47f + 1.0f);
+        float pitch = 0.20f * Mathf.Sin(t * 1.70f);
+        float throttle = 0.60f + 0.10f * Mathf.Sin(t * 0.25f);
+        return new Sticks(roll, pitch, yaw, throttle);
+    }
+
+    public void ProcessBegin() => _proc.Restart();
+    public void ProcessEnd() { _proc.Stop(); if (_measuring) _procMsTotal += _proc.Elapsed.TotalMilliseconds; }
+
+    public void PhysicsBegin(double dt) { _simClock += (float)dt; _phys.Restart(); }
+
+    public void PhysicsEnd()
+    {
+        _phys.Stop();
+        if (!_measuring) return;
+        double ms = _phys.Elapsed.TotalMilliseconds;
+        _physMsTotal += ms; _physTicks++;
+        if (ms > _physMsMax) _physMsMax = ms;
+    }
+
+    // One rendered frame. delta = Godot's frame time (s). Records it, and ends the run (prints the
+    // report + quits the tree) once the measured window closes.
+    public void Frame(double delta, SceneTree tree)
+    {
+        if (Done) return;
+        if (!_rtInit)   // enable GPU render-time measurement on the main viewport (near-0 under headless)
+        {
+            RenderingServer.ViewportSetMeasureRenderTime(tree.Root.GetViewportRid(), true);
+            _rtInit = true;
+        }
+        _wall += delta;
+        if (!_measuring)
+        {
+            if (_wall >= _warmupSecs) { _measuring = true; _wall = 0; }
+            return;
+        }
+        _frameMs.Add(delta * 1000.0);
+        double gpu = RenderingServer.ViewportGetMeasuredRenderTimeGpu(tree.Root.GetViewportRid());
+        if (gpu > 0) { _gpuMsTotal += gpu; _gpuSamples++; if (gpu > _gpuMsMax) _gpuMsMax = gpu; }
+        if (_wall >= _windowSecs) { Report(); Done = true; tree.Quit(); }
+    }
+
+    private void Report()
+    {
+        int n = _frameMs.Count;
+        if (n == 0) { GD.Print("[BENCH] no frames recorded"); return; }
+        _frameMs.Sort();
+        double sum = 0; foreach (double x in _frameMs) sum += x;
+        double avgMs = sum / n;
+        double p50 = Pct(0.50), p95 = Pct(0.95), p99 = Pct(0.99);
+        double bestMs = _frameMs[0], worstMs = _frameMs[n - 1];
+        double physAvgUs = _physTicks > 0 ? _physMsTotal / _physTicks * 1000.0 : 0;
+        double physLoad = _wall > 0 ? _physMsTotal / (_wall * 1000.0) * 100.0 : 0;
+
+        GD.Print("\n========== OPENDRONE BENCHMARK ==========");
+        GD.Print($"  renderer        : {DisplayServer.GetName()}   (\"headless\" => GPU cost NOT measured)");
+        GD.Print($"  level / mode    : {LevelId} / {(Race ? "race" : "free")}");
+        GD.Print($"  measured window : {_wall:0.0}s  ({n} frames, {_physTicks} physics ticks)");
+        GD.Print( "  --- frame throughput (CPU-side) ---");
+        GD.Print($"  avg frame       : {avgMs,7:0.000} ms   ->  {Fps(avgMs),6:0} fps");
+        GD.Print($"  median (p50)    : {p50,7:0.000} ms   ->  {Fps(p50),6:0} fps");
+        GD.Print($"  p95             : {p95,7:0.000} ms   ->  {Fps(p95),6:0} fps");
+        GD.Print($"  p99  (1% low)   : {p99,7:0.000} ms   ->  {Fps(p99),6:0} fps");
+        GD.Print($"  worst frame     : {worstMs,7:0.000} ms   ->  {Fps(worstMs),6:0} fps");
+        GD.Print($"  best frame      : {bestMs,7:0.000} ms   ->  {Fps(bestMs),6:0} fps");
+        GD.Print( "  --- flight-model physics (250 Hz) ---");
+        GD.Print($"  avg tick        : {physAvgUs,7:0.0} us/tick");
+        GD.Print($"  worst tick      : {_physMsMax * 1000.0,7:0.0} us");
+        GD.Print($"  physics CPU load: {physLoad,7:0.0} % of one core");
+        double procPer = _procMsTotal / n, physPer = _physMsTotal / n;
+        double restPer = avgMs - procPer - physPer;   // other nodes' _Process + engine idle + render walk
+        GD.Print( "  --- where the frame goes (avg per frame) ---");
+        GD.Print($"  game _Process   : {procPer,7:0.000} ms  ({procPer / avgMs * 100,4:0}%)");
+        GD.Print($"  physics (/frame): {physPer,7:0.000} ms  ({physPer / avgMs * 100,4:0}%)");
+        GD.Print($"  rest of frame   : {restPer,7:0.000} ms  ({restPer / avgMs * 100,4:0}%)   <- other nodes + engine + render");
+        bool gpuMeasured = _gpuSamples > 0;
+        double gpuAvg = gpuMeasured ? _gpuMsTotal / _gpuSamples : 0;
+        GD.Print( "  --- GPU render time (main viewport) ---");
+        if (gpuMeasured)
+        {
+            GD.Print($"  adapter         : {RenderingServer.GetVideoAdapterName()}");
+            GD.Print($"  avg GPU / frame : {gpuAvg,7:0.000} ms");
+            GD.Print($"  worst GPU/frame : {_gpuMsMax,7:0.000} ms");
+        }
+        else GD.Print("  (not measured - headless run. Drop --headless to include GPU cost.)");
+        GD.Print("=========================================\n");
+
+        // machine-readable line for the results store (Benchmark.ps1 -> bench/results.json -> report.html)
+        var rec = new Godot.Collections.Dictionary
+        {
+            { "pass", gpuMeasured ? "gpu" : "cpu" }, { "renderer", DisplayServer.GetName() },
+            { "adapter", gpuMeasured ? RenderingServer.GetVideoAdapterName() : "" },
+            { "level", LevelId }, { "mode", Race ? "race" : "free" },
+            { "seconds", _wall }, { "frames", n }, { "physics_ticks", _physTicks },
+            { "avg_ms", avgMs }, { "p50_ms", p50 }, { "p95_ms", p95 }, { "p99_ms", p99 },
+            { "worst_ms", worstMs }, { "best_ms", bestMs }, { "fps_avg", Fps(avgMs) }, { "fps_p99", Fps(p99) },
+            { "phys_us", physAvgUs }, { "phys_load_pct", physLoad }, { "proc_ms", procPer }, { "rest_ms", restPer },
+            { "gpu_ms", gpuAvg }, { "gpu_worst_ms", _gpuMsMax }, { "gpu_measured", gpuMeasured },
+        };
+        GD.Print("[BENCH_JSON] " + Json.Stringify(rec));
+    }
+
+    private double Pct(double q) => _frameMs[Mathf.Clamp((int)(q * (_frameMs.Count - 1)), 0, _frameMs.Count - 1)];
+    private static double Fps(double ms) => ms > 0 ? 1000.0 / ms : 0;
+
+    private static string Env(string k, string d) { string v = OS.GetEnvironment(k); return v.Length > 0 ? v : d; }
+    private static double EnvF(string k, double d) =>
+        double.TryParse(OS.GetEnvironment(k), NumberStyles.Any, CultureInfo.InvariantCulture, out double r) ? r : d;
+}

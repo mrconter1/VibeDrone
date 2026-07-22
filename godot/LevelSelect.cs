@@ -14,6 +14,9 @@ public partial class LevelSelect : MenuScreen
     protected override void OnShow() { Rebuild(); _firstRow?.CallDeferred(Control.MethodName.GrabFocus); }
     protected override void Back() => Ctrl.MenuBack();
 
+    // Only render the 3D preview world while this screen is visible (off during gameplay - big perf win).
+    public override void Show(bool on) { base.Show(on); _preview?.SetActive(on); }
+
     protected override void Build()
     {
         VBoxContainer col = CenteredPanel(new Vector2(940, 620), sep: 16);
@@ -24,9 +27,18 @@ public partial class LevelSelect : MenuScreen
         split.AddThemeConstantOverride("separation", 28);
         col.AddChild(split);
 
-        _rows = new VBoxContainer { CustomMinimumSize = new Vector2(360, 0) };
+        // Scrollable so any number of levels fits the fixed panel; FollowFocus keeps the
+        // keyboard-focused row in view while arrowing through a long list.
+        var scroll = new ScrollContainer
+        {
+            CustomMinimumSize = new Vector2(384, 0),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            FollowFocus = true,
+        };
+        split.AddChild(scroll);
+        _rows = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _rows.AddThemeConstantOverride("separation", 6);
-        split.AddChild(_rows);
+        scroll.AddChild(_rows);
 
         var det = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         det.AddThemeConstantOverride("separation", 10);

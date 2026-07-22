@@ -20,12 +20,23 @@ public static class Config
     public static bool Fxaa = false;             // post AA, smooths shader aliasing (checker flag)
     public static bool MenuSsaa = false;         // supersample the 3D while a menu is open (kills orbit shimmer)
 
+    // heavy scene effects (Settings > Graphics) - default OFF = lowest / best performance on weak GPUs
+    public static bool Glow = false;             // bloom post-process (full-screen multi-pass blur; costly)
+    public static bool Shadows = false;          // directional sun shadow (cheap single-split when on)
+
     // race mode - auto-reset when the pilot stops flying (Settings > Race Mode)
     public static bool AutoReset = true;         // reset to the start line after a spell of no input
     public static float AutoResetSeconds = 2.0f; // how long with no input before the reset fires
 
     // drone - FPV camera uptilt in degrees (Settings > Drone)
     public static float CameraTilt = 30f;
+
+    // window - remembered across restarts (F12 toggles mode; a dragged window remembers its monitor)
+    public static bool WindowMaximized = false;   // false = borderless fullscreen, true = maximized window
+    public static int WindowScreen = -1;          // monitor index to reopen on; -1 = default (wherever it opens)
+
+    // multiplayer - the name shown in the LAN lobby + scoreboard
+    public static string PlayerName = "";
 
     // last session - so "Start" resumes the last track + mode (+ free-fly pose)
     public static string LastLevelId = "";
@@ -47,9 +58,14 @@ public static class Config
         if (d.ContainsKey("msaa"))        Msaa = d["msaa"].AsInt32();
         if (d.ContainsKey("fxaa"))        Fxaa = d["fxaa"].AsBool();
         if (d.ContainsKey("menu_ssaa"))   MenuSsaa = d["menu_ssaa"].AsBool();
+        if (d.ContainsKey("glow"))        Glow = d["glow"].AsBool();
+        if (d.ContainsKey("shadows"))     Shadows = d["shadows"].AsBool();
         if (d.ContainsKey("auto_reset"))  AutoReset = d["auto_reset"].AsBool();
         if (d.ContainsKey("auto_reset_s")) AutoResetSeconds = Mathf.Clamp(d["auto_reset_s"].AsSingle(), 0.5f, 10f);
         if (d.ContainsKey("cam_tilt"))    CameraTilt = Mathf.Clamp(d["cam_tilt"].AsSingle(), 0f, 60f);
+        if (d.ContainsKey("window_maximized")) WindowMaximized = d["window_maximized"].AsBool();
+        if (d.ContainsKey("window_screen"))    WindowScreen = d["window_screen"].AsInt32();
+        if (d.ContainsKey("player_name")) PlayerName = d["player_name"].AsString();
         if (d.ContainsKey("last_level"))  LastLevelId = d["last_level"].AsString();
         if (d.ContainsKey("last_mode"))   LastMode = d["last_mode"].AsInt32();
         if (d.ContainsKey("has_free_pose")) HasFreePose = d["has_free_pose"].AsBool();
@@ -67,7 +83,10 @@ public static class Config
         { "blur_type", BlurType }, { "blur_radius", BlurRadius }, { "blur_iters", BlurIterations },
         { "blur_tint", BlurTint }, { "blur_vig", BlurVignette },
         { "msaa", Msaa }, { "fxaa", Fxaa }, { "menu_ssaa", MenuSsaa },
+        { "glow", Glow }, { "shadows", Shadows },
         { "auto_reset", AutoReset }, { "auto_reset_s", AutoResetSeconds }, { "cam_tilt", CameraTilt },
+        { "window_maximized", WindowMaximized }, { "window_screen", WindowScreen },
+        { "player_name", PlayerName },
         { "last_level", LastLevelId }, { "last_mode", LastMode },
         { "has_free_pose", HasFreePose }, { "free_pose_level", FreePoseLevel },
         { "free_pose", new Godot.Collections.Array {

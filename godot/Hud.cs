@@ -13,6 +13,23 @@ public partial class Hud : Control
     public string RaceStatus = "", Ranks = "", LevelName = "";
     public int Ammo = -1;   // rounds left (-1 = launcher not initialised yet; hide readout)
 
+    // battle mode (multiplayer): a kill scoreboard, the local health bar, and a winner banner
+    public bool ShowBattle;
+    public int Health = -1;         // local drone health 0..100
+    public string Scoreboard = "";  // preformatted "name  K / D" lines, best first
+    public string Banner = "";      // e.g. "ALICE WINS" (blank while the match is live)
+
+    // race mode (multiplayer): live standings + a start countdown
+    public bool ShowStandings;
+    public string Standings = "";   // preformatted "1. name  L0 g2  time" lines
+    public string Countdown = "";   // "3"/"2"/"1"/"GO" or blank
+
+    // top-down radar (north-up, world-fixed - does NOT rotate with the drone): blips of other drones
+    // relative to the player, x=east, y=south, each in the unit disk (clamped to the rim if far).
+    public bool ShowRadar;
+    public Vector2[] Radar = System.Array.Empty<Vector2>();
+    public Vector2 RadarForward;   // player facing on the map (screen space: x=east, y=south), for the heading line
+
     private Font _font = null!;
     private StyleBoxFlat _timerBox = null!, _pillBox = null!, _barBox = null!;
 
@@ -70,6 +87,63 @@ public partial class Hud : Control
                         : hud;
             DrawString(_font, new Vector2(c.X - 60, c.Y + 34), $"{Ammo:000}",
                 HorizontalAlignment.Center, 120, 20, ammoCol);
+        }
+
+        if (ShowBattle)
+        {
+            // kill scoreboard, top-right
+            DrawString(_font, new Vector2(sz.X - 260, 40), "KILLS", HorizontalAlignment.Left, -1, 15, hud);
+            if (Scoreboard.Length > 0)
+                DrawMultilineString(_font, new Vector2(sz.X - 260, 64), Scoreboard, HorizontalAlignment.Left, -1, 18, -1, Colors.White);
+
+            // local health bar, bottom centre
+            if (Health >= 0)
+            {
+                float hbw = 220, hbx = c.X - hbw / 2f, hby = sz.Y - 54;
+                float f = Mathf.Clamp(Health / 100f, 0f, 1f);
+                var hp = f > 0.5f ? hud : f > 0.25f ? gold : new Color(1f, 0.35f, 0.3f);
+                DrawStyleBox(_barBox, new Rect2(hbx, hby, hbw, 14));
+                DrawRect(new Rect2(hbx + 2, hby + 2, (hbw - 4) * f, 10), hp);
+                DrawString(_font, new Vector2(hbx, hby - 18), $"HP {Health}", HorizontalAlignment.Left, hbw, 15, dim);
+            }
+
+            // winner banner, centre
+            if (Banner.Length > 0)
+                DrawString(_font, new Vector2(0, c.Y - 60), Banner, HorizontalAlignment.Center, sz.X, 46, gold);
+        }
+
+        if (ShowStandings)
+        {
+            DrawString(_font, new Vector2(sz.X - 300, 40), "STANDINGS", HorizontalAlignment.Left, -1, 15, hud);
+            if (Standings.Length > 0)
+                DrawMultilineString(_font, new Vector2(sz.X - 300, 64), Standings, HorizontalAlignment.Left, -1, 18, -1, Colors.White);
+        }
+
+        // race start countdown, centre (shared by both networked race + any mode using it)
+        if (Countdown.Length > 0)
+            DrawString(_font, new Vector2(0, c.Y - 70), Countdown, HorizontalAlignment.Center, sz.X, 64,
+                Countdown == "GO" ? hud : gold);
+
+        if (ShowRadar)
+        {
+            float rad = 62f;
+            Vector2 rc = new Vector2(rad + 28, sz.Y - rad - 96);   // lower-left, above the speed readout
+            DrawCircle(rc, rad, new Color(0f, 0f, 0f, 0.35f));      // disc
+            DrawArc(rc, rad, 0, Mathf.Tau, 48, faded, 2f);         // rim
+            DrawArc(rc, rad * 0.5f, 0, Mathf.Tau, 32, new Color(hud.R, hud.G, hud.B, 0.15f), 1f);   // mid ring
+            DrawLine(rc + new Vector2(-rad, 0), rc + new Vector2(rad, 0), new Color(hud.R, hud.G, hud.B, 0.12f), 1f);
+            DrawLine(rc + new Vector2(0, -rad), rc + new Vector2(0, rad), new Color(hud.R, hud.G, hud.B, 0.12f), 1f);
+            DrawString(_font, new Vector2(rc.X - 5, rc.Y - rad - 2), "N", HorizontalAlignment.Left, -1, 12, faded);   // north-up
+
+            // player: a dot at centre + a heading line showing which way the drone faces (map stays north-up)
+            DrawCircle(rc, 3f, hud);
+            DrawLine(rc, rc + RadarForward * (rad * 0.5f), hud, 2f);
+
+            var enemy = new Color(1f, 0.4f, 0.35f);
+            foreach (Vector2 b in Radar)          // b: x=east, y=south -> screen x=right, y=down (north up)
+                DrawCircle(rc + new Vector2(b.X, b.Y) * rad, 3.5f, enemy);
+
+            DrawString(_font, new Vector2(rc.X - rad, rc.Y - rad - 16), "RADAR", HorizontalAlignment.Left, -1, 13, dim);
         }
 
         var accent = new Color(0.24f, 0.80f, 0.96f);

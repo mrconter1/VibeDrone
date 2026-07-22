@@ -5,6 +5,8 @@ using Godot;
 // 4, colliding with world (layer 1) + ball-ground (layer 2); the launcher excepts the drone.
 public partial class Ball : RigidBody3D
 {
+    public long OwnerId;   // who fired it (so a drone's hitbox ignores its own shots). 0 = unowned.
+
     public override void _Ready()
     {
         const float r = 0.05f;

@@ -13,7 +13,7 @@ public partial class MainMenu : MenuScreen
     private VBoxContainer _rows = null!;
     private PanelContainer _card = null!;
     private Control _confirm = null!, _modePopup = null!;
-    private Button _cancelBtn = null!, _exitBtn = null!, _raceBtn = null!, _freeBtn = null!;
+    private Button _cancelBtn = null!, _exitBtn = null!, _raceBtn = null!, _freeBtn = null!, _battleBtn = null!;
     private bool _confirmOpen, _modeOpen;
 
     protected override void OnShow()
@@ -80,6 +80,7 @@ public partial class MainMenu : MenuScreen
 
         _first = Row("play", "Start", OpenModePopup);
         rows.AddChild(_first);
+        rows.AddChild(Row("multiplayer", "Multiplayer", () => Ctrl.OpenMultiplayer()));
         rows.AddChild(Row("levels", "Levels", () => Ctrl.OpenLevels(fromPause: false)));
         rows.AddChild(Row("create", "Create", () => Ctrl.CreateLevel()));
         rows.AddChild(Row("settings", "Settings", () => Ctrl.OpenSettings(fromPause: false)));
@@ -219,11 +220,23 @@ public partial class MainMenu : MenuScreen
 
         _raceBtn = ConfirmButton("Race", () => StartWithMode("Race"));
         _freeBtn = ConfirmButton("Free Fly", () => StartWithMode("Free Fly"));
+        _battleBtn = ConfirmButton("Battle", OnBattle);
         row.AddChild(_raceBtn);
         row.AddChild(_freeBtn);
+        row.AddChild(_battleBtn);
 
         _raceBtn.FocusNeighborRight = _raceBtn.GetPathTo(_freeBtn);
         _freeBtn.FocusNeighborLeft = _freeBtn.GetPathTo(_raceBtn);
+        _freeBtn.FocusNeighborRight = _freeBtn.GetPathTo(_battleBtn);
+        _battleBtn.FocusNeighborLeft = _battleBtn.GetPathTo(_freeBtn);
+    }
+
+    // Battle = single-player vs AI bots (not a persisted "last mode"; always a fresh match).
+    private void OnBattle()
+    {
+        _modeOpen = false;
+        _modePopup.Visible = false;
+        Ctrl.StartBattleSP();
     }
 
     private static Button ConfirmButton(string text, Action onPressed)

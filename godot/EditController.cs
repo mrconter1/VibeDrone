@@ -202,7 +202,7 @@ public partial class EditController : Node3D
     {
         if (ev is not InputEventKey key) return;
         if (_warnShown) return;   // the modal handles its own keys in _Input
-        if (key is { Pressed: true, Keycode: Key.E, Echo: false }) { RequestToggle(); GetViewport().SetInputAsHandled(); return; }
+        if (key is { Pressed: true, Keycode: Key.E, Echo: false }) { if (!Net.I.Active) RequestToggle(); GetViewport().SetInputAsHandled(); return; }   // no level editor mid-match
         if (!_active) return;
 
         if (key.Pressed) HandleKeyDown(key);

@@ -33,6 +33,111 @@ public static class TrackBuilder
         return PlaceGates(curve, gateCount);
     }
 
+    // --- parametric designers: each hands a characteristic 3D point loop to the same
+    //     Catmull-Rom + even-arc-length pipeline, so gates always sit on a smooth interpolated line ---
+
+    // Figure-eight (Gerono lemniscate): the two legs cross mid-track, split vertically so one pass
+    // flies OVER the other. x sweeps the long axis, z = sin(2t) traces the twin lobes.
+    public static Transform3D[] FigureEight(int gateCount = 12) =>
+        FromPoints(FigureEightPoints(), gateCount);
+
+    public static Vector3[] FigureEightPoints(float length = 75f, float width = 42f,
+                                              float baseHeight = 11f, float crossGap = 5.5f,
+                                              int samples = 26)
+    {
+        var pts = new Vector3[samples];
+        for (int i = 0; i < samples; i++)
+        {
+            float t = Mathf.Tau * i / samples;
+            float h = baseHeight + crossGap * Mathf.Cos(t);   // high pass at t=0, low pass at t=pi
+            pts[i] = new Vector3(length * Mathf.Sin(t), h, width * Mathf.Sin(2f * t));
+        }
+        return pts;
+    }
+
+    // Corkscrew: two stacked revolutions around one cylinder - a full climb over the first lap and a
+    // dive back over the second. A half-frequency radius wobble offsets the rings horizontally where
+    // their heights meet, so the loop never self-intersects.
+    public static Transform3D[] Corkscrew(int gateCount = 14) =>
+        FromPoints(CorkscrewPoints(), gateCount);
+
+    public static Vector3[] CorkscrewPoints(float radius = 55f, float baseHeight = 6f, float climb = 18f,
+                                            float radiusWobble = 0.12f, int samples = 28)
+    {
+        var pts = new Vector3[samples];
+        for (int i = 0; i < samples; i++)
+        {
+            float t = 2f * Mathf.Tau * i / samples;                            // two revolutions
+            float r = radius * (1f + radiusWobble * Mathf.Sin(t * 0.5f));      // ring separation
+            float h = baseHeight + climb * 0.5f * (1f - Mathf.Cos(t * 0.5f));  // 0 -> climb -> 0
+            pts[i] = new Vector3(r * Mathf.Cos(t), h, r * Mathf.Sin(t));
+        }
+        return pts;
+    }
+
+    // Slalom stadium: two long weaving straights joined by semicircle turns, with a gentle altitude
+    // roll. The sine weave fades to zero at the leg ends so it blends smoothly into each turn.
+    public static Transform3D[] Slalom(int gateCount = 14) =>
+        FromPoints(SlalomPoints(), gateCount);
+
+    public static Vector3[] SlalomPoints(float halfLength = 70f, float halfWidth = 40f,
+                                         float weave = 14f, int waves = 2,
+                                         float baseHeight = 8f, float heightAmp = 3f)
+    {
+        const int legSamples = 9, arcSamples = 6;
+        var pts = new List<Vector3>();
+
+        for (int i = 0; i < legSamples; i++)              // leg 1: -z -> +z along x ~ -halfWidth
+        {
+            float u = (float)i / (legSamples - 1);
+            pts.Add(new Vector3(-halfWidth + weave * Mathf.Sin(Mathf.Tau * waves * u), 0f,
+                                -halfLength + 2f * halfLength * u));
+        }
+        for (int j = 1; j < arcSamples; j++)              // turn at +z (endpoints owned by the legs)
+        {
+            float a = Mathf.Pi * (1f - (float)j / arcSamples);
+            pts.Add(new Vector3(halfWidth * Mathf.Cos(a), 0f, halfLength + halfWidth * Mathf.Sin(a)));
+        }
+        for (int i = 0; i < legSamples; i++)              // leg 2: +z -> -z along x ~ +halfWidth
+        {
+            float u = (float)i / (legSamples - 1);
+            pts.Add(new Vector3(halfWidth - weave * Mathf.Sin(Mathf.Tau * waves * u), 0f,
+                                halfLength - 2f * halfLength * u));
+        }
+        for (int j = 1; j < arcSamples; j++)              // turn at -z, back to the start
+        {
+            float a = Mathf.Pi * (float)j / arcSamples;
+            pts.Add(new Vector3(halfWidth * Mathf.Cos(a), 0f, -halfLength - halfWidth * Mathf.Sin(a)));
+        }
+
+        var arr = pts.ToArray();                          // two full height periods -> seamless wrap
+        for (int i = 0; i < arr.Length; i++)
+            arr[i].Y = baseHeight + heightAmp * Mathf.Sin(Mathf.Tau * 2f * i / arr.Length);
+        return arr;
+    }
+
+    // Closed Catmull-Rom through arbitrary 3D points + even arc-length gate placement.
+    // The shared back half of every parametric designer above.
+    public static Transform3D[] FromPoints(Vector3[] pts, int gateCount) =>
+        PlaceGates(ClosedCurveThrough(pts), gateCount);
+
+    private static Curve3D ClosedCurveThrough(Vector3[] pts)
+    {
+        int n = pts.Length;
+        var curve = new Curve3D { UpVectorEnabled = true };
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 p = pts[i];
+            p.Y = Mathf.Max(3f, p.Y);                     // same floor clamp as the seeded generator
+            Vector3 prev = pts[(i - 1 + n) % n], next = pts[(i + 1) % n];
+            Vector3 tangent = (next - prev) / 6f;         // Catmull-Rom -> cubic Bezier handles
+            curve.AddPoint(p, -tangent, tangent);
+        }
+        curve.AddPoint(curve.GetPointPosition(0),
+            -(pts[1] - pts[n - 1]) / 6f, (pts[1] - pts[n - 1]) / 6f);   // close the seam
+        return curve;
+    }
+
     // convex hull of random points, with each hull edge's midpoint displaced outward, then relaxed.
     private static List<Vector2> GenerateLoop(Random rng, float radius)
     {
@@ -116,18 +221,9 @@ public static class TrackBuilder
         {
             float t = (float)i / n;
             float h = baseH + amp * Mathf.Sin(Mathf.Tau * harmonics * t + phase);
-            pts[i] = new Vector3(shape[i].X, Mathf.Max(3f, h), shape[i].Y);
+            pts[i] = new Vector3(shape[i].X, h, shape[i].Y);
         }
-
-        var curve = new Curve3D { UpVectorEnabled = true };
-        for (int i = 0; i < n; i++)
-        {
-            Vector3 prev = pts[(i - 1 + n) % n], next = pts[(i + 1) % n];
-            Vector3 tangent = (next - prev) / 6f;             // Catmull-Rom -> cubic Bezier handles
-            curve.AddPoint(pts[i], -tangent, tangent);
-        }
-        curve.AddPoint(pts[0], -(pts[1] - pts[n - 1]) / 6f, (pts[1] - pts[n - 1]) / 6f);   // close the seam
-        return curve;
+        return ClosedCurveThrough(pts);
     }
 
     // sample the baked curve at even arc-length; orient each gate to the tangent + baked up-vector.

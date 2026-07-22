@@ -23,11 +23,14 @@ public sealed class FlightInput
     private readonly float[] _axes = new float[16];
     private float _kThrottle;      // keyboard throttle integrates W/S over time
     private bool _hasJoypad;       // refreshed every ~15 ticks, not polled per frame (alloc)
+    private bool _throttleSeen;    // has the throttle axis reported yet? (before it does, engines stay at 0)
 
     // Forward a joypad axis event (from the node's _Input).
     public void FeedAxis(int axis, float value)
     {
-        if (axis >= 0 && axis < _axes.Length) _axes[axis] = value;
+        if (axis < 0 || axis >= _axes.Length) return;
+        _axes[axis] = value;
+        if (axis == AxisThrottle) _throttleSeen = true;
     }
 
     private static float Dead(float v, float dz = 0.04f) => Mathf.Abs(v) < dz ? 0f : v;
@@ -42,7 +45,10 @@ public sealed class FlightInput
         if (_hasJoypad)
         {
             roll = Dead(_axes[AxisRoll]); pitch = Dead(_axes[AxisPitch]); yaw = Dead(_axes[AxisYaw]);
-            throttle = (_axes[AxisThrottle] + 1f) * 0.5f;
+            // An un-reported axis slot reads 0, which the (+1)*0.5 map turns into HALF throttle - so at
+            // spawn, before the pilot touches the throttle, the drone would leap off the pad. Keep the
+            // engines at zero until the throttle axis first reports its real position.
+            throttle = _throttleSeen ? (_axes[AxisThrottle] + 1f) * 0.5f : 0f;
         }
         else
         {

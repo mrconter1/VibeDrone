@@ -81,6 +81,12 @@ public partial class UiIcon : Control
             case "create":    // plus
                 Line(0.5f, 0.24f, 0.5f, 0.76f); Line(0.24f, 0.5f, 0.76f, 0.5f);
                 break;
+            case "multiplayer":   // two overlapping pilots: heads + shoulders
+                DrawArc(P(0.38f, 0.36f), s * 0.11f, 0, Mathf.Tau, 20, c, w, false);   // back head
+                DrawArc(P(0.38f, 0.62f), s * 0.20f, Mathf.Pi, Mathf.Tau, 16, c, w, false);   // back shoulders
+                DrawArc(P(0.62f, 0.40f), s * 0.12f, 0, Mathf.Tau, 20, c, w, false);   // front head
+                DrawArc(P(0.62f, 0.68f), s * 0.22f, Mathf.Pi, Mathf.Tau, 16, c, w, false);   // front shoulders
+                break;
         }
     }
 }

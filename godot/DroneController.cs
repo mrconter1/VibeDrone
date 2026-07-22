@@ -45,7 +45,7 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     private bool _devSupervised;   // launched under StartDebug -> debug R hot-reloads
 
     // game mode: Race (timed, resets on crash/miss) vs Free Fly (no clock, no resets)
-    private enum GameMode { Race, FreeFly }
+    private enum GameMode { Race, FreeFly, Battle }
     private GameMode _mode = GameMode.Race;
     private float _idleTime;       // seconds since meaningful pilot input (race auto-reset)
     private float _prevThrottle;   // to detect throttle changes as "input"
@@ -65,6 +65,24 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     private SettingsMenu _settings = null!;
     private PauseMenu _pause = null!;
     private HelpOverlay _help = null!;
+    private MultiplayerMenu _multiplayerMenu = null!;
+    private LobbyScreen _lobbyScreen = null!;
+
+    // --- multiplayer runtime state (all inert unless Net.Active) ---
+    private readonly System.Collections.Generic.Dictionary<long, RemoteDrone> _remotes = new();
+    private int _netSendTick;            // physics-tick counter
+    private const int SendEvery = 8;     // 250 Hz / 8 ≈ 31 Hz pose broadcast
+    private bool _firedSinceSend;        // did the launcher fire since the last broadcast (for remote SFX)
+    private int _lapCount;               // completed laps this networked race (for standings)
+    private float _countdown;            // networked-race start countdown (seconds remaining, cosmetic)
+
+    // --- single-player battle vs AI ---
+    [Export] public float BotDifficulty = 0.6f;   // 0 easy .. 1 hard
+    private const int BotCount = 1;
+    private bool _spBattle;
+    private BattleState _localBattle = null!;
+    private readonly System.Collections.Generic.List<AiDrone> _aiDrones = new();
+    private Area3D _playerHitArea = null!;
     private SoundMenu _sound = null!;
 
     public override void _Ready()
@@ -78,7 +96,7 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         _devSupervised = OS.GetEnvironment("OPENDRONE_DEV") == "1";   // StartDebug sets this
         if (_devSupervised) _showDebug = true;                        // debug on by default under StartDebug
         GetTree().Root.ContentScaleFactor = Config.UiScale;  // scale the whole UI (fonts + sizes)
-        DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
+        WindowModeToggle.ApplySaved();   // restore last window mode + monitor (default: borderless fullscreen)
 
         _sessionLog = new SessionLog();
         AddChild(_sessionLog);
@@ -86,7 +104,409 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         BuildWorld();
         BuildOverlays();
         BuildMenus();
+        WireNet();
         BootIntoLevelOrMenu();
+        MaybeAutoNet();
+        MaybeBenchmark();
+    }
+
+    // Perf harness (OPENDRONE_BENCH=1): drop straight into a level and fly a scripted route while
+    // Benchmark records frame + physics timing, then self-quits. See Benchmark.cs.
+    private Benchmark? _bench;
+    private void MaybeBenchmark()
+    {
+        if (OS.GetEnvironment("OPENDRONE_BENCH") != "1") return;
+        _bench = new Benchmark();
+        _mode = _bench.Race ? GameMode.Race : GameMode.FreeFly;
+        SetLevelIndex(LevelStore.IndexOf(_bench.LevelId));   // loads the level + StartRace()
+        _coord.ResumeGame();                                 // unpause the tree: no menu, just fly
+        GD.Print($"[BENCH] start: level={_bench.LevelId} mode={(_bench.Race ? "race" : "free")} renderer={DisplayServer.GetName()}");
+    }
+
+    // Dev/CI hook (like OPENDRONE_DEV): auto host/join so two headless instances can smoke-test the
+    // netcode end-to-end without menu input. OPENDRONE_MPTEST=host|join, OPENDRONE_MPIP=<host ip>,
+    // OPENDRONE_MPMODE=0|1|2. Inert unless the env var is set.
+    private bool _mpTest;
+    private bool _spTest;
+    private readonly System.Collections.Generic.HashSet<long> _loggedState = new();
+    private void MaybeAutoNet()
+    {
+        if (OS.GetEnvironment("OPENDRONE_SPBATTLE") == "1") { _spTest = true; GD.Print("[SPTEST] starting SP battle"); StartBattleSP(); return; }
+        string role = OS.GetEnvironment("OPENDRONE_MPTEST");
+        if (role.Length == 0) return;
+        _mpTest = true;
+        int mode = OS.GetEnvironment("OPENDRONE_MPMODE") is { Length: > 0 } m ? m.ToInt() : 2;
+        if (role == "host")
+        {
+            GD.Print("[MPTEST] hosting");
+            if (Net.I.Host("HostBot") != Error.Ok) { GD.Print("[MPTEST] host FAILED"); return; }
+            Net.I.SetLobbyConfig(LevelStore.IdAt(0), mode);
+            Net.I.LobbyChanged += () => {
+                if (Net.I.IsHost && Net.I.Players.Count >= 2 && !Net.I.MatchStarted)
+                {
+                    GD.Print($"[MPTEST] {Net.I.Players.Count} players - starting match");
+                    Net.I.BeginMatch();
+                }
+            };
+        }
+        else if (role == "join")
+        {
+            string ip = OS.GetEnvironment("OPENDRONE_MPIP");
+            if (ip.Length == 0) ip = "127.0.0.1";
+            GD.Print($"[MPTEST] joining {ip}");
+            if (Net.I.Join(ip, "JoinBot") != Error.Ok) GD.Print("[MPTEST] join FAILED");
+        }
+    }
+
+    // Subscribe to the multiplayer singleton's lifecycle events (autoload persists across scene
+    // reloads, so unsubscribe in _ExitTree to avoid stale handlers after a dev hot-reload).
+    private void WireNet()
+    {
+        Net.I.Connected += OnNetConnected;
+        Net.I.Disconnected += OnNetDisconnected;
+        Net.I.MatchStarting += StartNetworkedMatch;
+        Net.I.DroneStateReceived += OnRemoteDroneState;
+        Net.I.PeerLeft += OnPeerLeft;
+        Net.I.BattleChanged += OnBattleChanged;
+        Net.I.LocalDied += OnLocalDied;
+        Net.I.MatchWon += OnMatchWon;
+        Net.I.RaceChanged += OnRaceChanged;
+    }
+
+    public override void _ExitTree()
+    {
+        if (Net.I == null) return;
+        Net.I.Connected -= OnNetConnected;
+        Net.I.Disconnected -= OnNetDisconnected;
+        Net.I.MatchStarting -= StartNetworkedMatch;
+        Net.I.DroneStateReceived -= OnRemoteDroneState;
+        Net.I.PeerLeft -= OnPeerLeft;
+        Net.I.BattleChanged -= OnBattleChanged;
+        Net.I.LocalDied -= OnLocalDied;
+        Net.I.MatchWon -= OnMatchWon;
+        Net.I.RaceChanged -= OnRaceChanged;
+    }
+
+    public bool IsNetworked => Net.I.Active;
+
+    private void OnNetConnected() => _coord.OpenLobby();      // client handshake done
+
+    // Connection failed / host went away: clean up, restore single-player, and surface the reason on
+    // the Multiplayer screen.
+    private void OnNetDisconnected(string reason)
+    {
+        if (_mpTest) GD.Print($"[MPTEST] disconnected: {reason}");
+        FinishNetCleanup();
+        _coord.Networked = false;
+        _multiplayerMenu.SetStatus(reason, error: true);
+        _coord.OpenMultiplayer();
+    }
+
+    // Deliberately leave a match (pause menu "Leave match"): tear down the connection and drop back to
+    // the title screen in a clean single-player state.
+    public void LeaveMatch()
+    {
+        Net.I.Leave();
+        FinishNetCleanup();
+        _coord.LeaveNet();   // Networked = false, show the main menu
+    }
+
+    // Reset everything a match touched back to single-player defaults (remote drones, battle/race HUD,
+    // mode) and rebuild the local world so Start behaves normally afterwards.
+    private void FinishNetCleanup()
+    {
+        ClearRemotes();
+        _osd.ShowBattle = false; _osd.ShowStandings = false; _osd.ShowRadar = false;
+        _osd.Banner = ""; _osd.Countdown = ""; _osd.Health = -1;
+        _countdown = 0f;
+        _mode = Config.LastMode == 1 ? GameMode.FreeFly : GameMode.Race;
+        SetLevelIndex(_levelIndex);   // fresh drone/race state for single-player
+    }
+
+    // Everyone runs this when the host starts the match: switch into the shared map + mode, spawn a
+    // visual drone for each other player, and fly. Each peer simulates only its own drone.
+    private void StartNetworkedMatch(string levelId, int modeSel)
+    {
+        _coord.Networked = true;
+        _osd.ShowBattle = false;
+        _osd.ShowStandings = false;
+        _osd.Countdown = "";
+        _mode = modeSel == 2 ? GameMode.Battle : modeSel == 0 ? GameMode.Race : GameMode.FreeFly;
+        int idx = LevelStore.IndexOf(levelId);
+        SetLevelIndex(idx < 0 ? 0 : idx);
+        _coord.ResumeGame();
+        ClearRemotes();
+        foreach (var p in Net.I.Players.Values)
+            if (p.Id != Net.I.SelfId) AddRemote(p.Id, p.Name);
+        if (_mode == GameMode.Battle) StartBattle();
+        if (_mode == GameMode.Race) StartRaceMp();
+        if (_mpTest) GD.Print($"[MPTEST] match started mode={modeSel} level={levelId} remotes={_remotes.Count}");
+    }
+
+    // --- remote drones: additive visual mirrors of other peers (never touch _fm/_race) ---
+
+    private RemoteDrone AddRemote(long id, string name)
+    {
+        var rd = new RemoteDrone { PeerId = id };
+        AddChild(rd);
+        rd.SetLabel(name);
+        if (_mode == GameMode.Battle) { rd.EnableHitbox(); rd.BallHit += OnLocalBallHit; }
+        _remotes[id] = rd;
+        return rd;
+    }
+
+    private void OnLocalBallHit(long target) => Net.I.ReportLocalHit(target);
+
+    private void OnRemoteDroneState(long sender, Vector3 pos, Quaternion rot, Vector3 vel, bool firing)
+    {
+        if (sender == Net.I.SelfId) return;
+        if (!_remotes.TryGetValue(sender, out var rd))   // late/unknown sender: spawn on demand
+            rd = AddRemote(sender, Net.I.Players.TryGetValue(sender, out var p) ? p.Name : $"P{sender}");
+        rd.Receive(pos, rot, vel);
+        if (_mpTest && _loggedState.Add(sender)) GD.Print($"[MPTEST] first drone-state from peer {sender} at {pos}");
+    }
+
+    private void OnPeerLeft(long id)
+    {
+        if (_remotes.Remove(id, out var rd)) rd.QueueFree();
+    }
+
+    private void ClearRemotes()
+    {
+        foreach (var rd in _remotes.Values) rd.QueueFree();
+        _remotes.Clear();
+    }
+
+    // --- battle mode ---
+
+    private void StartBattle()
+    {
+        _osd.ShowBattle = true;
+        _osd.Banner = "";
+        BattleRespawn();       // scatter off the shared start point
+        RefreshBattleHud();
+    }
+
+    private void OnBattleChanged() => RefreshBattleHud();
+    private void OnLocalDied() => BattleRespawn();
+
+    private void OnMatchWon(long winnerId)
+    {
+        string name = Net.I.Players.TryGetValue(winnerId, out var p) ? p.Name : $"P{winnerId}";
+        _osd.Banner = $"{name.ToUpper()} WINS";
+    }
+
+    private void RefreshBattleHud()
+    {
+        var b = Net.I.Battle;
+        var players = new System.Collections.Generic.List<Net.PlayerInfo>(Net.I.Players.Values);
+        players.Sort((x, y) => b.KillsOf(y.Id).CompareTo(b.KillsOf(x.Id)));
+        var sb = new System.Text.StringBuilder();
+        foreach (var p in players)
+        {
+            string me = p.Id == Net.I.SelfId ? "▸ " : "  ";
+            sb.Append($"{me}{p.Name}   {b.KillsOf(p.Id)} / {b.DeathsOf(p.Id)}\n");
+        }
+        _osd.Scoreboard = sb.ToString().TrimEnd();
+        _osd.Health = b.HealthOf(Net.I.SelfId);
+    }
+
+    // Respawn my own drone at a spawn point scattered around the start gate (host-independent - each
+    // peer places itself; the host only decided the score).
+    private void BattleRespawn()
+    {
+        Transform3D st = _arena.StartTransform;
+        var ids = new System.Collections.Generic.List<long>(Net.I.Players.Keys);
+        ids.Sort();
+        int i = Mathf.Max(0, ids.IndexOf(Net.I.SelfId));
+        float ang = i * Mathf.Tau / Mathf.Max(1, ids.Count);
+        Vector3 p = st.Origin + new Vector3(Mathf.Cos(ang), 0, Mathf.Sin(ang)) * 6f + new Vector3(0, 3f, 0);
+        _fm.Pos = new NVec(p.X, p.Y, -p.Z);   // Godot -> model (Z flip)
+        _fm.Vel = NVec.Zero;
+        _fm.Rot = NQuat.Identity;
+        ApplyTransform(_fm.Pos, _fm.Rot);
+        _drone.ResetPhysicsInterpolation();
+    }
+
+    // --- single-player battle vs AI ---
+
+    // Entered from the main-menu mode picker. Loads the current level in Battle mode and spawns bots.
+    public void StartBattleSP()
+    {
+        _mode = GameMode.Battle;
+        _spBattle = true;
+        _coord.PlayLevel(_levelIndex < 0 ? 0 : _levelIndex);   // load level (StartRace no-ops for Battle) + unpause
+        BeginSpBattle();
+    }
+
+    private void BeginSpBattle()
+    {
+        EndSpBattle(clearFlag: false);   // clear any prior bots/hitbox first
+        _localBattle = new BattleState();
+        _localBattle.Ensure(PlayerId);
+
+        // a hitbox on the (invisible) player drone so enemy balls can strike us
+        _playerHitArea = new Area3D { CollisionLayer = 0, CollisionMask = 0b0100, Monitoring = true, Monitorable = false };
+        _playerHitArea.AddChild(new CollisionShape3D { Shape = new SphereShape3D { Radius = 0.45f } });
+        _playerHitArea.BodyEntered += b => { if (b is Ball ball && ball.OwnerId != PlayerId) { LocalHit(ball.OwnerId, PlayerId); ball.QueueFree(); } };
+        _drone.AddChild(_playerHitArea);
+
+        for (int i = 0; i < BotCount; i++)
+        {
+            long id = 100 + i;
+            _localBattle.Ensure(id);
+            var bot = new AiDrone();
+            bot.Setup(id, BotCount > 1 ? $"Bot {i + 1}" : "Bot", BotDifficulty,
+                () => (_drone.GlobalPosition, new Vector3(_fm.Vel.X, _fm.Vel.Y, -_fm.Vel.Z)),
+                (pos, fwd, vel, owner) => SpawnBall(pos, fwd, vel, owner), MuzzleSpeed);
+            AddChild(bot);
+            if (_spTest) ApplyAiTestTuning(bot.Pilot);
+            long capId = id;
+            bot.Hit += shooter => LocalHit(shooter, capId);
+            bot.Spawn(SpBattleSpawn(i + 1));
+            _aiDrones.Add(bot);
+        }
+
+        _osd.ShowBattle = true;
+        _osd.Banner = "";
+        BattleSpawnPlayerSP();
+        RefreshSpBattleHud();
+    }
+
+    // Tear down the SP battle (called on leaving to menu, or starting a fresh session/battle).
+    private void EndSpBattle(bool clearFlag = true)
+    {
+        foreach (var b in _aiDrones) b.QueueFree();
+        _aiDrones.Clear();
+        if (_playerHitArea != null) { _playerHitArea.QueueFree(); _playerHitArea = null!; }
+        if (clearFlag)
+        {
+            _spBattle = false;
+            _osd.ShowBattle = false; _osd.Banner = ""; _osd.Health = -1; _osd.ShowRadar = false;
+        }
+    }
+
+    // Dev sign/throttle sweep: OPENDRONE_AIP/AIR/AIY = 1|-1, OPENDRONE_AITB = hover throttle.
+    private static void ApplyAiTestTuning(AiPilot p)
+    {
+        string P = OS.GetEnvironment("OPENDRONE_AIP"), R = OS.GetEnvironment("OPENDRONE_AIR"),
+               Y = OS.GetEnvironment("OPENDRONE_AIY"), TB = OS.GetEnvironment("OPENDRONE_AITB");
+        if (P.Length > 0) p.PitchSign = P.ToFloat();
+        if (R.Length > 0) p.RollSign = R.ToFloat();
+        if (Y.Length > 0) p.YawSign = Y.ToFloat();
+        if (TB.Length > 0) p.ThrottleBase = TB.ToFloat();
+    }
+
+    private int _aiDbgTick;
+    private void TickAiDrones(double delta)
+    {
+        foreach (var b in _aiDrones) b.Tick(delta);
+        if (_spTest && _aiDrones.Count > 0 && ++_aiDbgTick % 250 == 0)   // ~1 Hz
+        {
+            var b = _aiDrones[0];
+            GD.Print($"[SPTEST] botPos={b.DebugPos} playerPos={_drone.GlobalPosition} dist={b.DebugPos.DistanceTo(_drone.GlobalPosition):0.0} fired={b.FiredCount}");
+        }
+    }
+
+    // Resolve a hit locally (no network): damage, score, respawn the dead, check for a winner.
+    private void LocalHit(long shooter, long target)
+    {
+        if (shooter == target) return;
+        bool killed = _localBattle.ApplyHit(shooter, target);
+        if (_spTest) GD.Print($"[SPTEST] hit shooter={shooter} target={target} hp={_localBattle.HealthOf(target)} killed={killed}");
+        if (killed)
+        {
+            _localBattle.Respawn(target);
+            if (target == PlayerId) BattleSpawnPlayerSP();
+            else RespawnAi(target);
+            if (_localBattle.KillsOf(shooter) >= BattleState.KillTarget)
+                _osd.Banner = shooter == PlayerId ? "YOU WIN" : "BOT WINS";
+        }
+        RefreshSpBattleHud();
+    }
+
+    private void RespawnAi(long id)
+    {
+        for (int i = 0; i < _aiDrones.Count; i++)
+            if (_aiDrones[i].PeerId == id) { _aiDrones[i].Spawn(SpBattleSpawn(i + 1)); return; }
+    }
+
+    private void BattleSpawnPlayerSP()
+    {
+        Vector3 p = SpBattleSpawn(0);
+        _fm.Pos = new NVec(p.X, p.Y, -p.Z);
+        _fm.Vel = NVec.Zero;
+        _fm.Rot = NQuat.Identity;
+        ApplyTransform(_fm.Pos, _fm.Rot);
+        _drone.ResetPhysicsInterpolation();
+    }
+
+    // A spawn point scattered around the start gate (index 0 = player, 1.. = bots).
+    private Vector3 SpBattleSpawn(int index)
+    {
+        Vector3 st = _arena.StartTransform.Origin;
+        float ang = index * Mathf.Tau / (BotCount + 1);
+        return st + new Vector3(Mathf.Cos(ang), 0, Mathf.Sin(ang)) * 7f + new Vector3(0, 4f, 0);
+    }
+
+    private void RefreshSpBattleHud()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"▸ You   {_localBattle.KillsOf(PlayerId)} / {_localBattle.DeathsOf(PlayerId)}\n");
+        foreach (var b in _aiDrones)
+            sb.Append($"  Bot   {_localBattle.KillsOf(b.PeerId)} / {_localBattle.DeathsOf(b.PeerId)}\n");
+        _osd.Scoreboard = sb.ToString().TrimEnd();
+        _osd.Health = _localBattle.HealthOf(PlayerId);
+    }
+
+    // --- race mode (multiplayer) ---
+
+    private void StartRaceMp()
+    {
+        _lapCount = 0;
+        _countdown = 4f;                       // 3 - 2 - 1 - GO banner (cosmetic; clock still starts on input)
+        _osd.ShowStandings = true;
+        Net.I.SendRaceProgress(0, 0, 0f);      // appear in everyone's standings immediately
+        RefreshRaceHud();
+    }
+
+    private void OnRaceChanged() => RefreshRaceHud();
+
+    private void RefreshRaceHud()
+    {
+        if (_mode != GameMode.Race) return;
+        var rows = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<long, (int lap, int gate, float best)>>(Net.I.Standings);
+        // rank by laps, then gate progress, then best lap time (0 = none, sorts last)
+        rows.Sort((a, b) =>
+        {
+            if (a.Value.lap != b.Value.lap) return b.Value.lap.CompareTo(a.Value.lap);
+            if (a.Value.gate != b.Value.gate) return b.Value.gate.CompareTo(a.Value.gate);
+            float ba = a.Value.best <= 0 ? float.MaxValue : a.Value.best;
+            float bb = b.Value.best <= 0 ? float.MaxValue : b.Value.best;
+            return ba.CompareTo(bb);
+        });
+        var sb = new System.Text.StringBuilder();
+        int pos = 1;
+        foreach (var r in rows)
+        {
+            string me = r.Key == Net.I.SelfId ? "▸ " : "  ";
+            string name = Net.I.Players.TryGetValue(r.Key, out var p) ? p.Name : $"P{r.Key}";
+            string best = r.Value.best > 0 ? Format.Time(r.Value.best) : "-";
+            sb.Append($"{me}{pos}. {name}   L{r.Value.lap} g{r.Value.gate}   {best}\n");
+            pos++;
+        }
+        _osd.Standings = sb.ToString().TrimEnd();
+        if (_mpTest) GD.Print($"[MPTEST] standings entries={Net.I.Standings.Count}");
+    }
+
+    // Broadcast my own drone's Godot-frame pose to the other peers (~31 Hz). Called every physics tick.
+    private void BroadcastState()
+    {
+        if (++_netSendTick < SendEvery) return;
+        _netSendTick = 0;
+        var vel = new Vector3(_fm.Vel.X, _fm.Vel.Y, -_fm.Vel.Z);   // model -> Godot (Z flip)
+        Net.I.SendDroneState(_drone.GlobalPosition, _drone.GlobalBasis.GetRotationQuaternion(), vel, _firedSinceSend);
+        _firedSinceSend = false;
     }
 
     // The world + the drone body and its nose-mounted FPV camera.
@@ -171,12 +591,20 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         _pause = new PauseMenu();
         _pause.Setup(this);
         AddChild(_pause);
+        _multiplayerMenu = new MultiplayerMenu();
+        _multiplayerMenu.Setup(this);
+        AddChild(_multiplayerMenu);
+        _lobbyScreen = new LobbyScreen();
+        _lobbyScreen.Setup(this);
+        AddChild(_lobbyScreen);
 
         _coord = new ScreenCoordinator(this, GetTree(), GetViewport(), _cam,
-            _mainMenu, _levelSelect, _settings, _pause, _help, _backdrop, _menuCam, _osd);
+            _mainMenu, _levelSelect, _settings, _pause, _help, _multiplayerMenu, _lobbyScreen,
+            _backdrop, _menuCam, _osd);
         _coord.ApplyAA();   // MSAA + FXAA (fixes edge/checker shimmer)
 
         AddChild(new CursorAutoHide());   // hide the menu cursor until the mouse moves, then after idle
+        AddChild(new WindowModeToggle());   // F12 toggles borderless fullscreen <-> maximized window
 
         _edit = new EditController();
         _edit.Setup(this, _cam, _audio, _arena);   // E toggles a Minecraft-style free-fly camera (pauses the game)
@@ -213,7 +641,7 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         {
             OpenPause();
         }
-        else if (ev is InputEventKey { Pressed: true, Keycode: Key.R })
+        else if (ev is InputEventKey { Pressed: true, Keycode: Key.R } && !Net.I.Active)   // R disabled in MP
         {
             if (_showDebug && _devSupervised) DevReload.Request(GetTree(), LevelStore.IdAt(_levelIndex));   // hot-reload this level
             else { _sessionLog.Mark("race start"); StartRace(); }
@@ -224,35 +652,78 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         }
     }
 
-    // Visual-only (ghost + trail) at render rate, not the 250 Hz physics rate.
-    private bool _mutedByBlur;   // true only while we're muting because the window lost focus
-
-    // Alt-tab / focus loss: kill all sound (mute Master), restore on focus return. Only unmutes if we
-    // were the one who muted, so an intentional in-game mute survives a tab-out.
+    // Alt-tab / focus loss also kills all sound. Both pause-mute and focus-mute funnel through the same
+    // rule in ScreenCoordinator: audio plays ONLY during active, focused gameplay.
     public override void _Notification(int what)
     {
-        if (what == NotificationApplicationFocusOut)
-        {
-            if (!AudioServer.IsBusMute(0)) { AudioServer.SetBusMute(0, true); _mutedByBlur = true; }
-        }
-        else if (what == NotificationApplicationFocusIn && _mutedByBlur)
-        {
-            AudioServer.SetBusMute(0, false);
-            _mutedByBlur = false;
-        }
+        if (what == NotificationApplicationFocusOut) _coord?.SetWindowFocused(false);
+        else if (what == NotificationApplicationFocusIn) _coord?.SetWindowFocused(true);
     }
 
     public override void _Process(double delta)
     {
-        if (_race.Running) _recorder.UpdateVisuals(_race.LapTime, true, _drone.GlobalPosition);
+        _bench?.Frame(delta, GetTree());   // record this frame's time; ends the run when the window closes
+        _bench?.ProcessBegin();
+        // ghost replay is a single-player aid; hide it in multiplayer (remote drones fill the world)
+        if (_race.Running && !Net.I.Active) _recorder.UpdateVisuals(_race.LapTime, true, _drone.GlobalPosition);
         else _recorder.HideGhost();
         UpdateBallLauncher((float)delta);
+        if (_countdown > 0f) TickCountdown((float)delta);
+        UpdateRadar();
+        _bench?.ProcessEnd();
+    }
+
+    // Fill the HUD radar with other drones' positions in player-local, heading-up space (x=right,
+    // y=forward), normalised to the radar range and clamped to the rim when out of range.
+    private void UpdateRadar()
+    {
+        System.Collections.Generic.List<Vector3>? others = null;
+        if (_spBattle && _aiDrones.Count > 0)
+        {
+            others = new();
+            foreach (var b in _aiDrones) others.Add(b.GlobalPosition);
+        }
+        else if (Net.I.Active && Net.I.MatchStarted && _remotes.Count > 0)
+        {
+            others = new();
+            foreach (var rd in _remotes.Values) others.Add(rd.GlobalPosition);
+        }
+        if (others == null) { _osd.ShowRadar = false; return; }
+
+        // world-fixed (north-up): map offsets straight onto screen axes (x=east, y=south) - the radar
+        // does NOT rotate with the drone. Heading is shown separately by the facing line.
+        Vector3 pp = _drone.GlobalPosition;
+        const float Range = 60f;
+        var blips = new Vector2[others.Count];
+        for (int i = 0; i < others.Count; i++)
+        {
+            var b = new Vector2(others[i].X - pp.X, others[i].Z - pp.Z) / Range;
+            if (b.Length() > 1f) b = b.Normalized();
+            blips[i] = b;
+        }
+        _osd.Radar = blips;
+
+        Vector3 fwd = _drone.GlobalBasis.Z;
+        var fH = new Vector2(fwd.X, fwd.Z);
+        _osd.RadarForward = fH.LengthSquared() < 1e-4f ? new Vector2(0, -1) : fH.Normalized();
+        _osd.ShowRadar = true;
+    }
+
+    // Cosmetic 3-2-1-GO banner at the start of a networked race (StartMatch fires near-simultaneously
+    // on the LAN, so the banners line up closely enough without gating input).
+    private void TickCountdown(float delta)
+    {
+        _countdown -= delta;
+        _osd.Countdown = _countdown > 3f ? "3" : _countdown > 2f ? "2" : _countdown > 1f ? "1" : _countdown > 0f ? "GO" : "";
     }
 
     private float _fireCooldown;
     private AudioStreamPlayer[] _firePool = null!;   // pooled "bop" voices so rapid fire overlaps
     private int _fireVoice;
     private int _ammo = -1;                           // rounds left; -1 = not yet initialised (set from MaxAmmo)
+    private bool _fireArmed;                           // require the trigger seen released once before the first
+                                                       // shot, so a switch resting in its fire detent can't
+                                                       // auto-fire at spawn (shooting starts at zero)
 
     // Fire balls out of the nose while a trigger is held: the gamepad axis-7 switch at its -1 detent,
     // or the foot pedal (which the OS sees as the "1" key). Auto-repeats on a cooldown while held,
@@ -266,7 +737,9 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         Godot.Collections.Array<int> pads = Input.GetConnectedJoypads();
         if (pads.Count > 0 && Input.GetJoyAxis(pads[0], (JoyAxis)7) < -0.5f) held = true;
 
-        if (held && _ammo > 0 && _fireCooldown <= 0f)
+        if (!held) _fireArmed = true;   // trigger released at least once -> firing is now allowed
+
+        if (_fireArmed && held && _ammo > 0 && _fireCooldown <= 0f)
         {
             FireBall();
             _ammo--;
@@ -278,12 +751,21 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     private void FireBall()
     {
         Vector3 fwd = -_cam.GlobalBasis.Z;                       // where the nose camera looks
-        var ball = new Ball();
-        AddChild(ball);
-        ball.GlobalPosition = _drone.GlobalPosition + fwd * 0.35f;
         var droneVel = new Vector3(_fm.Vel.X, _fm.Vel.Y, -_fm.Vel.Z);   // model -> Godot (Z flip)
-        ball.LinearVelocity = droneVel + fwd * MuzzleSpeed;      // inherit the drone's velocity + muzzle
-        ball.AddCollisionExceptionWith(_drone);
+        SpawnBall(_drone.GlobalPosition + fwd * 0.35f, fwd, droneVel, PlayerId, exceptBody: _drone);
+        _firedSinceSend = true;   // let remote peers know we fired this window (remote SFX in Phase 3)
+    }
+
+    public const long PlayerId = 1;   // owner id for the local human's shots (matches host peer id)
+
+    // Launch a ball from any drone (player or AI). Owner tags the shot so hitboxes ignore self-fire.
+    public void SpawnBall(Vector3 pos, Vector3 fwd, Vector3 baseVel, long owner, Node3D? exceptBody = null)
+    {
+        var ball = new Ball { OwnerId = owner };
+        AddChild(ball);
+        ball.GlobalPosition = pos;
+        ball.LinearVelocity = baseVel + fwd * MuzzleSpeed;
+        if (exceptBody != null) ball.AddCollisionExceptionWith(exceptBody);
 
         _firePool[_fireVoice].PitchScale = 0.9f + GD.Randf() * 0.2f;   // slight variation per shot
         _firePool[_fireVoice].Play();
@@ -321,10 +803,20 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
 
     public override void _PhysicsProcess(double delta)
     {
-        Sticks s = _input.Sample(delta);
-        if (_mode == GameMode.FreeFly)                    // free fly: just fly, no clock/resets
+        if (_bench == null) { PhysicsStep(delta); return; }
+        _bench.PhysicsBegin(delta);   // wrap so early returns in PhysicsStep are still timed
+        PhysicsStep(delta);
+        _bench.PhysicsEnd();
+    }
+
+    private void PhysicsStep(double delta)
+    {
+        if (Net.I.Active && Net.I.MatchStarted) BroadcastState();
+        Sticks s = _bench != null ? _bench.Sticks() : _input.Sample(delta);
+        if (_mode != GameMode.Race)                       // free fly / battle: just fly, no clock/resets
         {
             StepFlight(delta, s);
+            if (_spBattle) TickAiDrones(delta);           // enemy bots chase + shoot (single-player battle)
             DriveAudio(s);
             ApplyHud("FREE");
             return;
@@ -370,7 +862,8 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     // (e.g. after a crash), respawn at the start line. Returns true if it reset this tick.
     private bool AutoResetIdle(double delta, Sticks s)
     {
-        if (!Config.AutoReset || !_race.Running) { _idleTime = 0f; _prevThrottle = s.Throttle; return false; }
+        // never auto-teleport in a networked match - it would yank the drone mid-race for everyone watching
+        if (Net.I.Active || !Config.AutoReset || !_race.Running) { _idleTime = 0f; _prevThrottle = s.Throttle; return false; }
         bool active = Mathf.Abs(s.Roll) > 0.06f || Mathf.Abs(s.Pitch) > 0.06f || Mathf.Abs(s.Yaw) > 0.06f
                    || Mathf.Abs(s.Throttle - _prevThrottle) > 0.02f;
         _prevThrottle = s.Throttle;
@@ -412,7 +905,7 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     }
 
     // --- the single verified model(LH, Y up, +Z fwd) -> Godot(RH, Y up, -Z fwd) conversion ---
-    private static void ToGodot(NVec pU, NQuat qU, out Vector3 pos, out Basis basis)
+    public static void ToGodot(NVec pU, NQuat qU, out Vector3 pos, out Basis basis)
     {
         pos = new Vector3(pU.X, pU.Y, -pU.Z);                 // flip Z (LH->RH)
         NVec fU = NVec.Transform(new NVec(0, 0, 1), qU);      // body forward (model frame)
@@ -464,6 +957,9 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         look.Y = 0f;
         if (look.LengthSquared() < 1e-4f) look = Vector3.Forward;
         look = look.Normalized();
+        // benchmark: start just PAST the start gate (same altitude, so the rendered view stays
+        // representative) so the scripted flight doesn't repeatedly bounce off the gate frame.
+        if (_bench != null) pos += look * 8f + Vector3.Up * 1.5f;
         _fm.Pos = new NVec(pos.X, pos.Y, -pos.Z);
         float yawModel = Mathf.Atan2(look.X, -look.Z);          // Godot dir -> model yaw (+Z fwd, Z flip)
         _fm.Rot = NQuat.CreateFromAxisAngle(NVec.UnitY, yawModel);
@@ -520,15 +1016,16 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     // pick up at the position/orientation you left off.
     public void StartGame()
     {
+        if (_spBattle) EndSpBattle();   // leaving a bot battle for a normal race/free-fly session
         _mode = Config.LastMode == 1 ? GameMode.FreeFly : GameMode.Race;
         int idx = LevelStore.IndexOf(Config.LastLevelId);
         _coord.PlayLevel(idx < 0 ? 0 : idx);          // load the level (mode-aware start) + unpause
         if (_mode == GameMode.FreeFly) RestoreFreePose();
     }
 
-    public void OpenMain() { SaveSession(); _coord.OpenMain(); }
+    public void OpenMain() { if (_spBattle) EndSpBattle(); if (!Net.I.Active) SaveSession(); _coord.OpenMain(); }
     public void ResumeGame() => _coord.ResumeGame();
-    public void OpenPause() { SaveSession(); _coord.OpenPause(); }
+    public void OpenPause() { if (!Net.I.Active) SaveSession(); _coord.OpenPause(); }   // don't clobber SP resume mid-match
 
     // Remember the current track + mode (+ the live Free-Fly pose) so Start can resume it.
     private void SaveSession()
@@ -559,6 +1056,9 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     public void OpenHelp() => _coord.OpenHelp();
     public void CloseHelp() => _coord.CloseHelp();
     public void OpenLevels(bool fromPause) => _coord.OpenLevels(fromPause);
+    public void OpenMultiplayer() => _coord.OpenMultiplayer();
+    public void OpenLobby() => _coord.OpenLobby();
+    public void LeaveNet() => _coord.LeaveNet();
     public void OpenSettings(bool fromPause) => _coord.OpenSettings(fromPause);
     public void MenuBack() => _coord.MenuBack();
     public void RestartRace() => _coord.RestartRace();
@@ -591,7 +1091,7 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         _idleTime = 0f;
         _gateHit = false;
         _recorder.HideGhost();
-        if (_mode == GameMode.FreeFly) return;   // free fly: fly immediately, no clock/ghost
+        if (_mode != GameMode.Race) return;   // free fly / battle: fly immediately, no clock/ghost
         _race.Arm();           // clock starts on first input
         _armSettle = 0f;
         _recorder.BeginLap();
@@ -615,6 +1115,12 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         Config.Save();
         StartRace();   // respawn for the new mode (armed for Race, free for Free Fly)
     }
+
+    // --- heavy scene effects (Settings > Graphics) ---
+    public bool GlowOn => Config.Glow;
+    public bool ShadowsOn => Config.Shadows;
+    public void ApplyGlow(bool on) { Config.Glow = on; Config.Save(); _arena.SetGlow(on); }
+    public void ApplyShadows(bool on) { Config.Shadows = on; Config.Save(); _arena.SetShadows(on); }
 
     // --- drone FPV camera uptilt (Settings > Drone) ---
     public float CameraTilt => Config.CameraTilt;
@@ -648,6 +1154,11 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
         GateResult result = _race.RegisterGate(index, regular);
         if (result == GateResult.FinishValid) _recorder.CompleteLap(lap);   // records the lap + best ghost
         if (result is GateResult.FinishValid or GateResult.FinishInvalid) _recorder.BeginLap();
+        if (Net.I.Active)   // multiplayer: publish progress for the standings panel
+        {
+            if (result == GateResult.FinishValid) _lapCount++;
+            Net.I.SendRaceProgress(_lapCount, _race.GatePassed, _recorder.BestLap);
+        }
     }
 
     public void SetShowDebug(bool on) => _showDebug = on;

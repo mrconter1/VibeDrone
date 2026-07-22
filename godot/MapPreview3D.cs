@@ -12,6 +12,7 @@ public partial class MapPreview3D : SubViewportContainer
     private Vector3 _center;
     private float _radius = 30f;
     private float _yaw = 0.7f;
+    private bool _active;
 
     public override void _Ready()
     {
@@ -21,7 +22,11 @@ public partial class MapPreview3D : SubViewportContainer
 
         _vp = new SubViewport
         {
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always,
+            // Start disabled: this preview world is only visible on the Levels/Lobby screens, so it
+            // must NOT render (a whole second scene: sky, ground, every gate + props) during gameplay.
+            // SetActive turns it on while a preview is shown. Leaving it on cost a full extra render
+            // every frame in-game - the biggest single frame-time hit on low-end GPUs.
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
             TransparentBg = false,
             Msaa3D = Viewport.Msaa.Msaa2X,
         };
@@ -32,6 +37,13 @@ public partial class MapPreview3D : SubViewportContainer
 
         _cam = new Camera3D { Fov = 50f, Current = true };
         _vp.AddChild(_cam);
+    }
+
+    // Render + orbit only while a preview is actually on screen (Levels / Lobby). Off during gameplay.
+    public void SetActive(bool on)
+    {
+        _active = on;
+        _vp.RenderTargetUpdateMode = on ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
     }
 
     public void SetLevel(Level lvl)
@@ -49,6 +61,7 @@ public partial class MapPreview3D : SubViewportContainer
 
     public override void _Process(double delta)
     {
+        if (!_active) return;           // idle during gameplay - no orbit, no render
         _yaw += (float)delta * 0.25f;   // slow orbit
         Place();
     }
