@@ -293,10 +293,14 @@ void fragment() {
         return frame;
     }
 
+    // The ground grid covers most of the screen at low altitude. 'unshaded' skips ALL per-pixel lighting
+    // + light-cluster work on it (Forward+'s dominant per-fragment cost) - the flat grid never needed
+    // dynamic lighting. Colours are pre-brightened slightly to match the previously-lit look. Lines also
+    // fade out with distance, which cuts far-horizon shimmer at grazing (low) angles.
     private const string GridShaderCode = @"
 shader_type spatial;
-render_mode cull_disabled;
-uniform vec3 base_color : source_color = vec3(0.13, 0.16, 0.20);
+render_mode unshaded, cull_disabled;
+uniform vec3 base_color : source_color = vec3(0.15, 0.185, 0.235);
 uniform vec3 line_color : source_color = vec3(0.35, 0.42, 0.52);
 uniform vec3 major_color : source_color = vec3(0.55, 0.65, 0.78);
 varying vec3 wpos;
@@ -306,12 +310,12 @@ float gridline(vec2 p, float step) {
     return 1.0 - min(min(g.x, g.y), 1.0);
 }
 void fragment() {
-    float minor = gridline(wpos.xz, 2.0);
-    float major = gridline(wpos.xz, 20.0);
+    float fade = clamp(1.0 - length(wpos.xz - CAMERA_POSITION_WORLD.xz) / 320.0, 0.0, 1.0);
+    float minor = gridline(wpos.xz, 2.0) * fade;
+    float major = gridline(wpos.xz, 20.0) * fade;
     vec3 col = mix(base_color, line_color, minor);
     col = mix(col, major_color, major);
     ALBEDO = col;
-    ROUGHNESS = 1.0;
 }
 ";
 }
