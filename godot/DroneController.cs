@@ -765,7 +765,7 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
             _ammo--;
             _fireCooldown = 0.06f;
         }
-        _osd.Ammo = _ammo;
+        _osd.Ammo = _mode == GameMode.Race ? -1 : _ammo;   // race is a clean-HUD mode: no ammo readout
     }
 
     private void FireBall()
