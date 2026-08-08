@@ -36,6 +36,7 @@ public partial class Arena : Node3D
     public void LoadLevel(Level lvl)
     {
         _level = lvl;
+        SilenceTriggers();   // clean disconnect before the mass free (see below)
         foreach (Node3D g in _gates) g.QueueFree();
         foreach (PropNode p in _props) p.QueueFree();
         _gates.Clear();
@@ -135,6 +136,12 @@ public partial class Arena : Node3D
         SaveEdits();
         return true;
     }
+
+    // Stop the gate triggers monitoring. An Area3D freed in the same frame as the bodies it's actively
+    // overlapping (its own StaticBody3D gate bars, and the drone sitting in the start gate) spams
+    // "_body_exit_tree" / "disconnect a nonexistent connection" errors. Call this before a mass free
+    // (level change) or on quit, so each area disconnects cleanly while the bodies are still alive.
+    public void SilenceTriggers() { foreach (Area3D t in _triggers) if (IsInstanceValid(t)) t.Monitoring = false; }
 
     // Settings toggles (applied live to the already-built world; also read from Config at build time).
     public void SetGlow(bool on) { if (_env != null) _env.GlowEnabled = on; }

@@ -670,6 +670,8 @@ public partial class DroneController : Node3D, ScreenCoordinator.IGame
     {
         if (what == NotificationApplicationFocusOut) _coord?.SetWindowFocused(false);
         else if (what == NotificationApplicationFocusIn) _coord?.SetWindowFocused(true);
+        else if (what == NotificationWMCloseRequest) _arena?.SilenceTriggers();   // clean gate-trigger teardown on quit
+
     }
 
     public override void _Process(double delta)
