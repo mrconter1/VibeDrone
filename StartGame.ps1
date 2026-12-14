@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build and launch the OpenDrone Godot game (the fitted the reference sim flight model).
+    Build the C# and launch VibeDrone from source (the Godot project, internally still named OpenDrone).
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File StartGame.ps1
@@ -12,8 +12,8 @@
     since the last build, so an unchanged relaunch starts without the ~2s MSBuild step.
 
 .NOTES
-    The project defaults to the D3D12 backend on Windows (project.godot) to avoid the
-    AMD Radeon 740M Vulkan startup crash. If D3D12 fails to start, the script retries
+    The project defaults to the D3D12 backend on Windows (project.godot) to avoid a Vulkan
+    startup crash seen on an integrated AMD GPU. If D3D12 fails to start, the script retries
     once on Vulkan. A couple of harmless D3D12 driver log lines (PSO-cache note, exit-time
     PagedAllocator warning) are filtered from the console; all other output is shown.
 #>
@@ -103,10 +103,10 @@ if ($Editor) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $code = Start-Godot @('--path', $GodotDir)
     $sw.Stop()
-    # The project defaults to D3D12 (project.godot) to avoid the AMD Radeon 740M Vulkan startup
-    # crash. Only retry on Vulkan if D3D12 died almost immediately (a real startup crash) - a
-    # normal quit can exit non-zero because of the harmless D3D12 shutdown warning, and retrying
-    # then would relaunch the game after the player asked to exit.
+    # The project defaults to D3D12 (project.godot) to avoid a Vulkan startup crash seen on an
+    # integrated AMD GPU. Only retry on Vulkan if D3D12 died almost immediately (a real startup
+    # crash) - a normal quit can exit non-zero because of the harmless D3D12 shutdown warning,
+    # and retrying then would relaunch the game after the player asked to exit.
     if ($code -ne 0 -and $sw.Elapsed.TotalSeconds -lt 6) {
         Write-Host "Godot crashed at startup (code $code) - retrying on the Vulkan backend ..." -ForegroundColor Yellow
         Start-Godot @('--rendering-driver', 'vulkan', '--path', $GodotDir) | Out-Null
